@@ -143,7 +143,7 @@ class TestPaidCentrally:
 
 class TestRuleValidation:
     def test_a_bad_regex_is_refused_at_load(self):
-        with pytest.raises(ValidationError, match="not a valid regex"):
+        with pytest.raises(ValidationError, match="not a valid pattern"):
             PaidCentrallyRule(name="x", column="ServiceName", pattern="(unclosed")
 
     def test_an_empty_pattern_is_refused(self):

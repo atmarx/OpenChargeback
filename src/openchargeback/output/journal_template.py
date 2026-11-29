@@ -13,8 +13,10 @@ from jinja2 import (
     select_autoescape,
 )
 
+from .. import patterns
 from ..config import Config, KnownSourceConfig
 from ..money import NO_PROJECT, build_atoms
+from ..patterns import PatternError
 from .csv_safe import csv_safe
 
 # The GL template ships inside the package so it is always present in the wheel
@@ -104,10 +106,10 @@ def parse_fund_org(fund_org: str, regex_pattern: str) -> dict[str, str]:
         return {}
 
     try:
-        match = re.match(regex_pattern, fund_org)
+        match = patterns.match(regex_pattern, fund_org)
         if match:
-            return match.groupdict()
-    except re.error:
+            return dict(match.groupdict())
+    except PatternError:
         pass
 
     return {}

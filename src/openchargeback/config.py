@@ -8,6 +8,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
+from .patterns import pattern_problem
+
 
 def expand_env_vars(value: str) -> str:
     """Expand ${VAR} style environment variables in a string."""
@@ -195,6 +197,16 @@ class ReviewConfig(BaseModel):
     # Regex patterns that fund/org codes must match (flagged if no match)
     fund_org_patterns: list[str] = Field(default_factory=list)
 
+    @field_validator("flag_patterns", "fund_org_patterns")
+    @classmethod
+    def patterns_compile(cls, v: list[str]) -> list[str]:
+        """Refuse a pattern at startup, not on the first import that hits it."""
+        for pattern in v:
+            problem = pattern_problem(pattern)
+            if problem:
+                raise ValueError(f"review pattern {problem}")
+        return v
+
 
 class KnownSourceConfig(BaseModel):
     """Configuration for a known import data source."""
@@ -227,10 +239,9 @@ class PaidCentrallyRule(BaseModel):
         """Refuse a bad regex at startup, not on the first import that hits it."""
         if not v:
             raise ValueError("a paid_centrally pattern can't be empty: it would match every row")
-        try:
-            re.compile(v)
-        except re.error as e:
-            raise ValueError(f"paid_centrally pattern {v!r} is not a valid regex: {e}") from e
+        problem = pattern_problem(v)
+        if problem:
+            raise ValueError(f"paid_centrally pattern {problem}")
         return v
 
 
@@ -241,6 +252,16 @@ class JournalConfig(BaseModel):
     # Example: "^(?P<fund>\\d{6})-(?P<orgn>\\d{4})$" for "123456-1234"
     # Example: "^(?P<orgn>[^-]+)-(?P<fund>.+)$" for "DEPT-PROJECT-2024"
     fund_org_regex: str = "^(?P<orgn>[^-]+)-(?P<fund>.+)$"
+
+    @field_validator("fund_org_regex")
+    @classmethod
+    def fund_org_regex_compiles(cls, v: str) -> str:
+        """Run against every charge in a GL export, so refused at startup."""
+        if v:
+            problem = pattern_problem(v)
+            if problem:
+                raise ValueError(f"journal.fund_org_regex {problem}")
+        return v
 
     # Regex to validate account codes (optional)
     account_code_regex: str = ""
@@ -415,6 +436,22 @@ class Config(BaseModel):
     demo: DemoConfig = Field(default_factory=DemoConfig)
 
 
+def config_location(config_path: Path | None = None) -> tuple[Path, bool]:
+    """Which config file a load would read, and whether it was named explicitly.
+
+    An operator can point at the config via env (the container sets
+    CONFIG_PATH); FOCUS_BILLING_CONFIG is the historical name.  A path named
+    either way is meant to exist, so it counts as explicit.  Otherwise the
+    implicit default, instance/config.yaml.
+    """
+    if config_path is not None:
+        return config_path, True
+    env_path = os.environ.get("CONFIG_PATH") or os.environ.get("FOCUS_BILLING_CONFIG")
+    if env_path:
+        return Path(env_path), True
+    return Path("instance/config.yaml"), False
+
+
 def load_config(config_path: Path | None = None) -> Config:
     """Load configuration from YAML file.
 
@@ -429,17 +466,7 @@ def load_config(config_path: Path | None = None) -> Config:
         FileNotFoundError: If config file doesn't exist.
         ValidationError: If config is invalid.
     """
-    explicit = config_path is not None
-    if config_path is None:
-        # An operator can point at the config via env (the container sets
-        # CONFIG_PATH); FOCUS_BILLING_CONFIG is the historical name.  A path
-        # named this way is meant to exist, so it's treated as explicit below.
-        env_path = os.environ.get("CONFIG_PATH") or os.environ.get("FOCUS_BILLING_CONFIG")
-        if env_path:
-            config_path = Path(env_path)
-            explicit = True
-        else:
-            config_path = Path("instance/config.yaml")
+    config_path, explicit = config_location(config_path)
 
     if not config_path.exists():
         # A path the caller explicitly named (via --config or an env var) that

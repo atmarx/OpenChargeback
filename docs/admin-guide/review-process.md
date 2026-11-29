@@ -60,6 +60,25 @@ review:
 
 Patterns are matched against `ServiceName` and `ResourceName`.
 
+### Pattern Syntax: RE2
+
+Every pattern you write here — flag patterns, fund/org patterns,
+`imports.paid_centrally` rules and `journal.fund_org_regex` — runs on
+[RE2](https://github.com/google/re2/wiki/Syntax), not Python's `re`.
+
+That's a safety choice.  Python's engine backtracks, and some patterns
+(`^(.+)+X$` is the classic) take time exponential in the length of the text
+they're matched against.  One such pattern and one long ResourceId froze a
+whole instance during an import, and the pattern was saved to config.yaml, so
+restarting didn't clear it.  RE2 runs in time linear in the input, whatever
+the pattern.
+
+What you give up: **lookarounds** (`(?=`, `(?!`, `(?<=`, `(?<!`) and
+**backreferences** (`\1`).  Anchors, character classes, alternation,
+repetition and named groups like `(?P<fund>...)` all work as before.  `\d`
+and `\w` match ASCII only.  A pattern RE2 can't run is refused when you save
+it on the Settings page, or when the config loads, with the reason.
+
 ### Period Mismatch
 
 When importing with `--period`, charges with different `BillingPeriodStart` dates are flagged as `period_mismatch`.
@@ -216,7 +235,8 @@ review:
 Before deploying new patterns:
 
 1. Export current charges to CSV
-2. Test regex against the data
+2. Test the pattern against the data (Settings → *Test Against Charges* runs
+   it the same way an import will)
 3. Count expected matches
 4. Verify false positives are acceptable
 

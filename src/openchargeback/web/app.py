@@ -15,7 +15,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from openchargeback import audit
-from openchargeback.config import load_config
+from openchargeback.config import config_location, load_config
 from openchargeback.logging import configure_logging
 from openchargeback.web.uploads import (
     configure_upload_temp_dir,
@@ -309,8 +309,10 @@ def create_app(config_path: Path | None = None) -> FastAPI:
         if env_config:
             config_path = Path(env_config)
 
-    # Load configuration
+    # Load configuration, remembering which file it came from: the settings
+    # page writes review patterns back to it, and must write to *this* file.
     config = load_config(config_path)
+    loaded_from, _ = config_location(config_path)
 
     # Apply the config's logging settings (file/format/level) — otherwise audit
     # events, including close-package exports that have no DB record, fall
@@ -339,6 +341,7 @@ def create_app(config_path: Path | None = None) -> FastAPI:
 
     # Store config in app state
     app.state.config = config
+    app.state.config_path = loaded_from
     # The directory actually in use, which is not necessarily the configured
     # one — the import route stages into the same place the parser spooled to.
     app.state.upload_temp_dir = upload_temp_dir

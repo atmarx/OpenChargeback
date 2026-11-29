@@ -271,11 +271,11 @@ For production, migrations would be needed (not currently implemented).
 
 **Solution**: Test and fix your regex:
 ```python
-import re
-pattern = r"^(?P<orgn>[^-]+)-(?P<fund>.+)$"
-match = re.match(pattern, "YOUR-FUNDORG-HERE")
-if match:
-    print(match.groupdict())
+# The same engine OpenChargeback uses (RE2), so the answer is the real one
+from openchargeback.patterns import match
+m = match(r"^(?P<orgn>[^-]+)-(?P<fund>.+)$", "YOUR-FUNDORG-HERE")
+if m:
+    print(m.groupdict())
 else:
     print("No match - adjust pattern")
 ```

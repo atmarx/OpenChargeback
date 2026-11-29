@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from openchargeback.ingest.focus import (
     extract_period_from_date,
@@ -606,18 +607,26 @@ class TestFocusIngester:
         assert result.total_rows == 3
         assert result.flagged_rows == 0
 
+    def test_invalid_regex_pattern_refused_at_load(self):
+        """A pattern that can't run is refused with the config, not at import."""
+        with pytest.raises(ValidationError, match="not a valid pattern"):
+            ReviewConfig(flag_patterns=["[invalid(regex", ".*valid.*"])
+
     def test_invalid_regex_pattern_skipped(self, tmp_path, db):
-        """Invalid regex patterns are skipped without error."""
+        """An invalid pattern that got in anyway is skipped without error.
+
+        Load refuses one (above), but the in-memory list is what an import
+        reads, so the skip stays as a backstop.
+        """
         config = Config(
             tag_mapping=TagMappingConfig(
                 pi_email="pi_email",
                 project_id="project",
                 fund_org="fund_org",
             ),
-            review=ReviewConfig(
-                flag_patterns=["[invalid(regex", ".*valid.*"],
-            ),
+            review=ReviewConfig(),
         )
+        config.review.flag_patterns = ["[invalid(regex", ".*valid.*"]
         csv_content = """BillingPeriodStart,BilledCost,ServiceName,Tags
 2025-01-01,10.00,Valid Service,"{""pi_email"":""test@example.edu"",""project"":""proj-1"",""fund_org"":""12345""}"
 """

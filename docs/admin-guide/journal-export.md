@@ -280,10 +280,10 @@ Customize the template to match your PS configuration.
 Check the `fund_org_regex` configuration. Test with:
 
 ```python
-import re
-pattern = r"^(?P<orgn>[^-]+)-(?P<fund>.+)$"
-match = re.match(pattern, "BIOLOGY-GRANTS-2025")
-print(match.groupdict())  # {'orgn': 'BIOLOGY', 'fund': 'GRANTS-2025'}
+# The same engine OpenChargeback uses (RE2: no lookarounds or backreferences)
+from openchargeback.patterns import match
+m = match(r"^(?P<orgn>[^-]+)-(?P<fund>.+)$", "BIOLOGY-GRANTS-2025")
+print(m.groupdict())  # {'orgn': 'BIOLOGY', 'fund': 'GRANTS-2025'}
 ```
 
 ### "Missing account code"

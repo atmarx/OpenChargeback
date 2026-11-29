@@ -9,6 +9,7 @@ from typing import Any
 
 import pandas as pd
 
+from .. import patterns as patterns_engine
 from ..config import Config
 from ..db.repository import (
     Charge,
@@ -17,6 +18,7 @@ from ..db.repository import (
     PeriodLockedError,
     period_locked_remedy,
 )
+from ..patterns import PatternError
 from .base import BaseIngester, IngestResult
 
 # FOCUS specification column names
@@ -138,9 +140,9 @@ def canonical_fund_org(fund_org: str, patterns: tuple[str, ...]) -> str:
     for candidate in (fund_org, fund_org.upper(), fund_org.lower()):
         for pattern in patterns:
             try:
-                if re.match(pattern, candidate):
+                if patterns_engine.match(pattern, candidate):
                     return candidate
-            except re.error:
+            except PatternError:
                 continue
     return fund_org
 
@@ -266,12 +268,12 @@ class FocusIngester(BaseIngester):
 
         for pattern in self.config.review.flag_patterns:
             try:
-                regex = re.compile(pattern, re.IGNORECASE)
-                for field in fields:
-                    if field and regex.search(str(field)):
-                        return pattern
-            except re.error:
+                regex = patterns_engine.compile_pattern(pattern, ignore_case=True)
+            except PatternError:
                 continue
+            for field in fields:
+                if field and regex.search(str(field)):
+                    return pattern
         return None
 
     def _check_fund_org_patterns(self, fund_org: str | None) -> bool:
@@ -292,9 +294,9 @@ class FocusIngester(BaseIngester):
 
         for pattern in self.config.review.fund_org_patterns:
             try:
-                if re.match(pattern, fund_org, re.IGNORECASE):
+                if patterns_engine.match(pattern, fund_org, ignore_case=True):
                     return True
-            except re.error:
+            except PatternError:
                 continue
 
         return False  # No patterns matched
@@ -405,7 +407,11 @@ class FocusIngester(BaseIngester):
         # Rows the institution pays for directly (imports.paid_centrally):
         # (rule name, internal column, compiled pattern), tried in order.
         central_rules = [
-            (rule.name, FOCUS_COLUMNS[rule.column], re.compile(rule.pattern, re.IGNORECASE))
+            (
+                rule.name,
+                FOCUS_COLUMNS[rule.column],
+                patterns_engine.compile_pattern(rule.pattern, ignore_case=True),
+            )
             for rule in self.config.imports.paid_centrally
         ]
         # Per period: [rows, cost].  Kept per period because the import log is.

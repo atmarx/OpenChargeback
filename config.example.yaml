@@ -99,7 +99,9 @@ web:
     require_special_chars: false
 
 # Review/flagging configuration
-# Charges matching these patterns are auto-flagged for manual review
+# Charges matching these patterns are auto-flagged for manual review.
+# Every pattern in this file runs on RE2 (linear time, so no pattern can freeze
+# an import): no lookarounds, no backreferences.  See admin-guide/review-process.
 review:
   # Regex patterns that trigger review if matched in charge fields
   flag_patterns: []

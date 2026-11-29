@@ -1,6 +1,5 @@
 """Settings routes for configuration management."""
 
-import re
 from html import escape
 from pathlib import Path
 
@@ -8,8 +7,9 @@ import yaml
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from openchargeback import __version__, audit
+from openchargeback import __version__, audit, patterns
 from openchargeback.db import Database
+from openchargeback.patterns import PatternError, compile_pattern, pattern_problem
 from openchargeback.web.auth import User
 from openchargeback.web.deps import (
     add_flash_message,
@@ -25,11 +25,16 @@ router = APIRouter(prefix="/settings", tags=["settings"])
 
 
 def get_config_path(request: Request) -> Path | None:
-    """Get the config file path from app state."""
-    # Try to find the config path - check common locations
-    for path in [Path("instance/config.yaml"), Path("instance/config.yml"), Path("config.yaml"), Path("config.yml")]:
-        if path.exists():
-            return path
+    """The config file this app was loaded from, if there is one.
+
+    Not a guess from the working directory: the old lookup tried
+    ./instance/config.yaml then ./config.yaml, so an app started with
+    --config elsewhere wrote the operator's patterns into some other file
+    (or none), and they were gone at the next restart.
+    """
+    path: Path | None = getattr(request.app.state, "config_path", None)
+    if path is not None and path.exists():
+        return path
     return None
 
 
@@ -84,19 +89,17 @@ async def update_review_patterns(
     flag_list = [p.strip() for p in flag_patterns.split("\n") if p.strip()]
     fund_org_list = [p.strip() for p in fund_org_patterns.split("\n") if p.strip()]
 
-    # Validate regex patterns
-    invalid_patterns = []
-    for pattern in flag_list + fund_org_list:
-        try:
-            re.compile(pattern)
-        except re.error as e:
-            invalid_patterns.append(f"{pattern}: {e}")
+    # Patterns run on RE2 (linear time, so no pattern can freeze an import);
+    # refuse here anything it can't run, with the reason.
+    invalid_patterns = [
+        problem for pattern in flag_list + fund_org_list if (problem := pattern_problem(pattern))
+    ]
 
     if invalid_patterns:
         add_flash_message(
             request,
             "error",
-            f"Invalid regex pattern(s): {'; '.join(invalid_patterns)}",
+            f"Invalid pattern(s): {'; '.join(invalid_patterns)}",
         )
         return RedirectResponse(url="/settings", status_code=303)
 
@@ -207,7 +210,7 @@ async def test_patterns(
     for charge in charges:
         for pattern in flag_patterns:
             try:
-                regex = re.compile(pattern, re.IGNORECASE)
+                regex = compile_pattern(pattern, ignore_case=True)
                 # Check various fields
                 fields_to_check = [
                     charge.service_name or "",
@@ -223,7 +226,7 @@ async def test_patterns(
                             "pi_email": charge.pi_email,
                         })
                         break
-            except re.error:
+            except PatternError:
                 pass
 
     # Test fund/org patterns
@@ -234,10 +237,10 @@ async def test_patterns(
             matched = False
             for pattern in fund_org_patterns:
                 try:
-                    if re.match(pattern, fund_org):
+                    if patterns.match(pattern, fund_org, ignore_case=True):
                         matched = True
                         break
-                except re.error:
+                except PatternError:
                     pass
             if not matched:
                 fund_org_failures.append({

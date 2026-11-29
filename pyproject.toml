@@ -41,6 +41,7 @@ dependencies = [
     "python-multipart>=0.0.6,<1",  # For file uploads
     "bcrypt>=4.0.0,<5",  # Password hashing
     "itsdangerous>=2.1.0,<3",  # Session signing
+    "google-re2>=1.1,<2",  # Linear-time engine for operator-written patterns (no ReDoS)
 ]
 
 [project.optional-dependencies]
