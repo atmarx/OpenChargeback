@@ -24,7 +24,7 @@ is what a fund code means anyway.
 from functools import lru_cache
 from typing import Any
 
-import re2  # type: ignore[import-untyped]
+import re2  # type: ignore[import-untyped, unused-ignore]  # no stubs; CI ignores missing imports
 
 SYNTAX_NOTE = "OpenChargeback runs patterns with RE2: no lookarounds or backreferences"
 
