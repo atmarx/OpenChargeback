@@ -317,6 +317,22 @@ class DemoConfig(BaseModel):
     # CSV files offered for download at /demo/samples/<name>.  Only *.csv
     # directly inside this directory are listed or served.
     samples_dir: Path | None = None
+    # Origins added to the CSP's script-src, for a host that injects its own
+    # script (projects.xram.net's shared site bar).  Each must be an https
+    # origin: no keywords, no wildcards, no paths.
+    script_src: list[str] = Field(default_factory=list)
+
+    @field_validator("script_src")
+    @classmethod
+    def https_origins_only(cls, v: list[str]) -> list[str]:
+        """A source list is easy to widen by accident ('*', 'unsafe-eval')."""
+        for origin in v:
+            if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]+)?", origin):
+                raise ValueError(
+                    f"demo.script_src entries must be https origins like "
+                    f"https://xram.net, not {origin!r}"
+                )
+        return v
 
     @field_validator("reset_minutes")
     @classmethod

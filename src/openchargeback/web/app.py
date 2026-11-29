@@ -33,9 +33,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Add security headers: CSP (allowing our static assets), anti-clickjacking,
     nosniff, referrer policy, and HSTS in production."""
 
-    def __init__(self, app: ASGIApp, hsts: bool = False) -> None:
+    def __init__(
+        self, app: ASGIApp, hsts: bool = False, extra_script_src: list[str] | None = None
+    ) -> None:
         super().__init__(app)
         self._hsts = hsts
+        self._script_src = " ".join(["'self'", "'unsafe-inline'", *(extra_script_src or [])])
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
@@ -43,7 +46,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # 'none' blocks the state-changing POST forms from being clickjacked.
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            f"script-src {self._script_src}; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; "
             "font-src 'self'; "
@@ -209,7 +212,13 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     app.state.upload_temp_dir = upload_temp_dir
 
     # Security headers middleware (CSP, HSTS in prod, etc.)
-    app.add_middleware(SecurityHeadersMiddleware, hsts=not config.dev_mode)
+    # A demo instance may name extra script origins (the host's shared site
+    # bar); a real deployment can't, because the key lives under demo:.
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts=not config.dev_mode,
+        extra_script_src=config.demo.script_src if config.demo.enabled else None,
+    )
 
     # Bound the request body before it is buffered or parsed.
     app.add_middleware(

@@ -126,3 +126,37 @@ def test_reset_minutes_must_divide_a_day():
     with pytest.raises(ValueError, match="1440"):
         DemoConfig(reset_minutes=7)
     assert DemoConfig(reset_minutes=90).reset_minutes == 90
+
+
+def _csp(app):
+    from openchargeback.web.app import SecurityHeadersMiddleware
+
+    for m in app.user_middleware:
+        if m.cls is SecurityHeadersMiddleware:
+            mw = SecurityHeadersMiddleware(app=None, **m.kwargs)
+            return mw._script_src
+    raise AssertionError("no SecurityHeadersMiddleware")
+
+
+def test_script_src_is_widened_only_by_an_enabled_demo(tmp_path):
+    on = create_app(_write_config(
+        tmp_path,
+        "demo:\n  enabled: true\n  script_src: [\"https://xram.net\"]\n",
+    ))
+    assert _csp(on) == "'self' 'unsafe-inline' https://xram.net"
+
+    off = tmp_path / "off"
+    off.mkdir()
+    disabled = create_app(_write_config(
+        off,
+        "demo:\n  enabled: false\n  script_src: [\"https://xram.net\"]\n",
+    ))
+    assert _csp(disabled) == "'self' 'unsafe-inline'"
+
+
+@pytest.mark.parametrize(
+    "bad", ["*", "'unsafe-eval'", "http://xram.net", "https://*.xram.net", "https://xram.net/bar.js", "https://x.net; img-src *"]
+)
+def test_script_src_refuses_anything_but_https_origins(bad):
+    with pytest.raises(ValueError, match="https origins"):
+        DemoConfig(script_src=[bad])

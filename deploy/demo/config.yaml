@@ -60,6 +60,8 @@ demo:
   password: demo
   reset_minutes: 60
   samples_dir: /demo/samples
+  # projects.xram.net's Caddy injects the shared site bar from here.
+  script_src: ["https://xram.net"]
 
 review:
   flag_patterns: []
