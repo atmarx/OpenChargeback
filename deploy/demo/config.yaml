@@ -1,0 +1,114 @@
+# OpenChargeback public demo: https://ocb.projects.xram.net
+#
+# Read by the container at /demo/config.yaml.  Everything under ./instance is
+# a tmpfs that entrypoint.sh wipes and reseeds on the hour, so nothing a
+# visitor does outlives the hour, and nothing here is anybody's real data.
+# The sign-in below is public on purpose: the banner prints it on every page.
+
+# Emails are written to files (visible under Emails) and never sent.  It also
+# turns on Settings -> reset, which a visitor is welcome to use.
+dev_mode: true
+currency: "$"
+
+database:
+  path: ./instance/billing.db
+
+email:
+  from_address: billing@example.edu
+  from_name: "Research Computing Billing (demo)"
+  subject_template: "Research Computing Charges - {billing_period}"
+
+tag_mapping:
+  pi_email: "pi_email"
+  project_id: "project_id"
+  fund_org: "fund_org"
+  cost_center: "cost_center"
+  reference_1: "grant_number"
+  reference_2: "request_id"
+
+output:
+  pdf_dir: ./instance/output/pdfs
+  journal_dir: ./instance/output/journals
+  email_dir: ./instance/output/emails
+  archive_dir: ./instance/output/archive
+
+# stderr only: docker's log driver keeps it, and the tmpfs doesn't fill up.
+logging:
+  level: INFO
+  format: splunk
+
+web:
+  enabled: true
+  # Empty: in dev_mode the app makes a fresh key per process, and the
+  # entrypoint restarts the process at every reset, so sessions end with it.
+  secret_key: ""
+  session_lifetime_hours: 1
+  users:
+    demo:
+      email: demo@example.edu
+      display_name: "Demo Visitor"
+      # bcrypt of "demo", printed in the banner.
+      password_hash: "$2b$12$npj5P3aRn5Lv7xQIZf/bYem8d7CzP1MBtSsOlfjH.urVGEEWMtq.y"
+      # Admin, so a visitor can import.  Recovery, so changing or disabling
+      # this user from Users can't lock the next visitor out before the reset.
+      role: admin
+      recovery: true
+
+demo:
+  enabled: true
+  username: demo
+  password: demo
+  reset_minutes: 60
+  samples_dir: /demo/samples
+  # projects.xram.net's Caddy injects the shared site bar from here.
+  script_src: ["https://xram.net"]
+
+review:
+  flag_patterns: []
+  fund_org_patterns: []
+
+imports:
+  # The same sources as config.example.yaml, which the samples were made for.
+  known_sources:
+  - name: AWS
+    pattern: aws
+    fund_org: ""
+    account_code: ""
+  - name: Azure
+    pattern: azure
+    fund_org: ""
+    account_code: ""
+  - name: Azure Local
+    pattern: azure-local
+    fund_org: ""
+    account_code: ""
+  - name: GCP
+    pattern: gcp
+    fund_org: ""
+    account_code: ""
+  - name: HPC
+    pattern: hpc
+    fund_org: ""
+    account_code: ""
+  - name: openai-tokens
+    pattern: openai
+    fund_org: "110900-10000"
+    account_code: "54500"
+  - name: Storage
+    pattern: storage
+    fund_org: ""
+    account_code: ""
+  # A demo's files are a few KB.  These keep one visitor from filling the
+  # tmpfs (256 MB, shared by the database, archive and upload staging).
+  max_upload_mb: 5
+  max_rows_per_file: 20000
+  max_errors_reported: 100
+
+journal:
+  fund_org_regex: '^(?P<fund>[0-9]{6})-(?P<orgn>[0-9]{5})$'
+  account_code_regex: ""
+  template: journal_gl.csv
+  default_account: ""
+  clearing_fund_org: ""
+  debit_description: "{source} {period} Research Computing Charges"
+  credit_description: "{source} {period} Research Computing Charges"

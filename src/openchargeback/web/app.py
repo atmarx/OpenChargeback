@@ -33,9 +33,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Add security headers: CSP (allowing our static assets), anti-clickjacking,
     nosniff, referrer policy, and HSTS in production."""
 
-    def __init__(self, app: ASGIApp, hsts: bool = False) -> None:
+    def __init__(
+        self, app: ASGIApp, hsts: bool = False, extra_script_src: list[str] | None = None
+    ) -> None:
         super().__init__(app)
         self._hsts = hsts
+        self._script_src = " ".join(["'self'", "'unsafe-inline'", *(extra_script_src or [])])
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
@@ -43,7 +46,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # 'none' blocks the state-changing POST forms from being clickjacked.
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            f"script-src {self._script_src}; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; "
             "font-src 'self'; "
@@ -209,7 +212,13 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     app.state.upload_temp_dir = upload_temp_dir
 
     # Security headers middleware (CSP, HSTS in prod, etc.)
-    app.add_middleware(SecurityHeadersMiddleware, hsts=not config.dev_mode)
+    # A demo instance may name extra script origins (the host's shared site
+    # bar); a real deployment can't, because the key lives under demo:.
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts=not config.dev_mode,
+        extra_script_src=config.demo.script_src if config.demo.enabled else None,
+    )
 
     # Bound the request body before it is buffered or parsed.
     app.add_middleware(
@@ -268,6 +277,16 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     templates.env.filters["currency"] = lambda v: f"{symbol}{v:,.2f}" if v else f"{symbol}0.00"
     templates.env.filters["markdown"] = simple_markdown
 
+    # The public demo's banner reads these on every page, login included,
+    # without each route having to pass them (see web/demo.py).
+    from openchargeback.web import demo
+
+    templates.env.globals["demo"] = config.demo
+    templates.env.globals["demo_samples"] = lambda: demo.list_samples(config.demo)
+    templates.env.globals["demo_reset_in"] = lambda: demo.minutes_until_reset(
+        config.demo.reset_minutes
+    )
+
     # Store templates in app state for routes to use
     app.state.templates = templates
 
@@ -305,6 +324,8 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     app.include_router(settings.router)
     app.include_router(users.router)
     app.include_router(help.router)
+    if config.demo.enabled:
+        app.include_router(demo.router)
 
     @app.on_event("startup")
     async def startup_sync_users() -> None:

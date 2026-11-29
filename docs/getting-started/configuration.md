@@ -326,6 +326,33 @@ Splitting an export by month or by source is usually better than raising the
 limit: each import is then its own audit-trail entry, and a bad file costs you
 one source to re-do rather than the whole month.
 
+## Public demo mode
+
+`demo:` is for an instance strangers use, like
+[ocb.projects.xram.net](https://ocb.projects.xram.net).  It's off unless you
+turn it on, and a real deployment never should.
+
+```yaml
+demo:
+  enabled: true
+  username: demo          # printed on every page, login included
+  password: demo          # also printed: never a real account's password
+  reset_minutes: 60       # must divide 1440; counted from midnight UTC
+  samples_dir: /demo/samples   # *.csv here are offered at /demo/samples/<name>
+```
+
+With it on, every page carries a banner: the shared sign-in, a countdown to
+the next reset, a warning not to upload real data, and download links for
+the sample files.  The sample route is public and serves only `*.csv` sitting
+directly in `samples_dir`.
+
+The banner only *announces* resets.  Doing them is the deployment's job:
+`deploy/demo/entrypoint.sh` keeps the instance on a tmpfs, seeds it, and wipes
+it on the same boundaries.  `deploy/demo/` has the rest: the demo's config (a
+`recovery: true` admin, so a visitor can't lock the next one out),
+`dev_mode: true` so statements' emails are written to files and never sent,
+and a 5 MB upload cap.
+
 ## Next Steps
 
 - [CLI Reference](../user-guide/cli.md) - Command-line usage
