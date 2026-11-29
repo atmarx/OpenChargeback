@@ -201,6 +201,19 @@ def _opt_cost(row: Any, field: str) -> float | None:
     return None if raw is None or pd.isna(raw) else float(raw)
 
 
+def _readable_cost(row: Any) -> float:
+    """BilledCost if it reads as a finite number, else 0.
+
+    For tallying rows OCB doesn't bill.  A refused row's cost is reported
+    best-effort: an unreadable one counts as 0 rather than refusing the tally.
+    """
+    try:
+        value = _opt_cost(row, "billed_cost")
+    except (ValueError, TypeError):
+        return 0.0
+    return value if value is not None and math.isfinite(value) else 0.0
+
+
 def _disambiguate_key_collisions(charges: list[Charge]) -> None:
     """Make natural keys unique within one file's rows for a period.
 
@@ -389,6 +402,15 @@ class FocusIngester(BaseIngester):
         periods_seen: set[str] = set()
         period_charges: dict[str, list[Charge]] = {}
 
+        # Rows the institution pays for directly (imports.paid_centrally):
+        # (rule name, internal column, compiled pattern), tried in order.
+        central_rules = [
+            (rule.name, FOCUS_COLUMNS[rule.column], re.compile(rule.pattern, re.IGNORECASE))
+            for rule in self.config.imports.paid_centrally
+        ]
+        # Per period: [rows, cost].  Kept per period because the import log is.
+        period_central: dict[str, list[float]] = {}
+
         # Process each row
         for idx, row in df.iterrows():
             line_num = int(str(idx)) + 2  # Account for header and 0-indexing
@@ -396,22 +418,49 @@ class FocusIngester(BaseIngester):
             # Extract billing period from BillingPeriodStart
             billing_period_start = row.get("billing_period_start", "")
             if pd.isna(billing_period_start) or not billing_period_start:
-                result.add_error(f"Line {line_num}: Missing BillingPeriodStart")
+                result.reject_row(f"Line {line_num}: Missing BillingPeriodStart", _readable_cost(row))
                 continue
 
             period = extract_period_from_date(str(billing_period_start))
             if not period:
-                result.add_error(f"Line {line_num}: Invalid BillingPeriodStart format")
+                result.reject_row(f"Line {line_num}: Invalid BillingPeriodStart format", _readable_cost(row))
                 continue
 
             periods_seen.add(period)
+
+            # Paid centrally: matched before tags are even read, so an untagged
+            # row is never an error and a tagged one is never billed twice.
+            central_rule = next(
+                (
+                    name
+                    for name, column, pattern in central_rules
+                    if pattern.search(_cell(row, column))
+                ),
+                None,
+            )
+            if central_rule is not None:
+                try:
+                    central_cost = _opt_cost(row, "billed_cost") or 0.0
+                except (ValueError, TypeError):
+                    central_cost = float("nan")
+                if not math.isfinite(central_cost):
+                    result.reject_row(
+                        f"Line {line_num}: paid centrally ({central_rule}), but its "
+                        "BilledCost is not a number"
+                    )
+                    continue
+                result.add_central(central_rule, central_cost)
+                tally = period_central.setdefault(period, [0, 0.0])
+                tally[0] += 1
+                tally[1] += central_cost
+                continue
 
             # Parse tags
             tags_raw = row.get("tags")
             if pd.isna(tags_raw):
                 tags_raw = None
             if isinstance(tags_raw, str) and not _is_json(tags_raw):
-                result.add_error(f"Line {line_num}: Tags is not valid JSON")
+                result.reject_row(f"Line {line_num}: Tags is not valid JSON", _readable_cost(row))
                 continue
             tags = parse_tags(tags_raw, tag_mapping)
             normalize_tag_values(tags, fund_org_patterns)
@@ -419,7 +468,7 @@ class FocusIngester(BaseIngester):
             # Extract PI email (required)
             pi_email = tags.get("pi_email", "")
             if not pi_email:
-                result.add_error(f"Line {line_num}: Missing pi_email tag")
+                result.reject_row(f"Line {line_num}: Missing pi_email tag", _readable_cost(row))
                 continue
 
             # Parse cost fields.  An unparseable cost (e.g. an Excel-exported
@@ -440,9 +489,10 @@ class FocusIngester(BaseIngester):
                 contracted_cost = _opt_cost(row, "contracted_cost")
                 effective_cost = _opt_cost(row, "effective_cost")
             except (ValueError, TypeError):
-                result.add_error(
+                result.reject_row(
                     f"Line {line_num}: a cost column is not a number — remove "
-                    "thousands separators like '1,234.56' if this is an Excel re-export"
+                    "thousands separators like '1,234.56' if this is an Excel re-export",
+                    _readable_cost(row),
                 )
                 continue
 
@@ -455,8 +505,9 @@ class FocusIngester(BaseIngester):
                     effective_cost or 0.0,
                 )
             ):
-                result.add_error(
-                    f"Line {line_num}: cost is not a finite number"
+                result.reject_row(
+                    f"Line {line_num}: cost is not a finite number",
+                    _readable_cost(row),
                 )
                 continue
 
@@ -561,7 +612,23 @@ class FocusIngester(BaseIngester):
 
         # Insert charges to database (grouped by period)
         if self.db and not self.dry_run:
-            for period, charges in period_charges.items():
+
+            def unrecord(charges: list[Charge], central: list[float]) -> None:
+                """Back a period that didn't land out of the result's totals."""
+                result.total_rows -= len(charges)
+                result.total_cost -= sum(c.billed_cost for c in charges)
+                blocked_flagged = [c for c in charges if c.needs_review]
+                result.flagged_rows -= len(blocked_flagged)
+                result.flagged_cost -= sum(c.billed_cost for c in blocked_flagged)
+                result.central_rows -= int(central[0])
+                result.central_cost -= central[1]
+
+            # A period can hold only central rows (a file of nothing but the
+            # centrally paid platform), and it still gets its import record.
+            for period in sorted(set(period_charges) | set(period_central)):
+                charges = period_charges.get(period, [])
+                central = period_central.get(period, [0, 0.0])
+
                 # Get or create billing period
                 billing_period = self.db.get_or_create_period(period)
 
@@ -572,14 +639,10 @@ class FocusIngester(BaseIngester):
                 if billing_period.status != "open":
                     result.add_error(
                         f"Period {period} is {billing_period.status}: "
-                        f"{len(charges)} row(s) not imported. "
+                        f"{len(charges) + int(central[0])} row(s) not imported. "
                         + period_locked_remedy(billing_period.status)
                     )
-                    result.total_rows -= len(charges)
-                    result.total_cost -= sum(c.billed_cost for c in charges)
-                    blocked_flagged = [c for c in charges if c.needs_review]
-                    result.flagged_rows -= len(blocked_flagged)
-                    result.flagged_cost -= sum(c.billed_cost for c in blocked_flagged)
+                    unrecord(charges, central)
                     continue
 
                 # Set billing_period_id on all charges
@@ -587,14 +650,16 @@ class FocusIngester(BaseIngester):
                     charge.billing_period_id = billing_period.id
 
                 # Insert charges and track counts
-                try:
-                    counts = self.db.insert_charges(charges)
-                except PeriodLockedError as e:
-                    result.add_error(str(e))
-                    continue
-                result.inserted_rows += counts["inserted"]
-                result.updated_rows += counts["updated"]
-                result.skipped_rows += counts["skipped"]
+                if charges:
+                    try:
+                        counts = self.db.insert_charges(charges)
+                    except PeriodLockedError as e:
+                        result.add_error(str(e))
+                        unrecord(charges, central)
+                        continue
+                    result.inserted_rows += counts["inserted"]
+                    result.updated_rows += counts["updated"]
+                    result.skipped_rows += counts["skipped"]
 
                 # Log import
                 period_total = sum(c.billed_cost for c in charges)
@@ -610,6 +675,8 @@ class FocusIngester(BaseIngester):
                     total_cost=period_total,
                     flagged_rows=period_flagged,
                     flagged_cost=period_flagged_cost,
+                    central_rows=int(central[0]),
+                    central_cost=central[1],
                 )
                 self.db.log_import(import_record)
 

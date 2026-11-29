@@ -202,6 +202,9 @@ imports = Table(
     Column("flagged_rows", Integer, server_default="0"),
     Column("flagged_cost", Float, server_default="0"),
     Column("imported_at", DateTime, server_default=func.now()),
+    # v13: rows paid centrally (imports.paid_centrally), not billed
+    Column("central_rows", Integer, server_default="0"),
+    Column("central_cost", Float, server_default="0"),
 )
 
 Index("idx_imports_billing_period", imports.c.billing_period_id)
@@ -306,4 +309,4 @@ review_logs = Table(
 Index("idx_review_logs_period", review_logs.c.billing_period_id)
 Index("idx_review_logs_performed_at", review_logs.c.performed_at)
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13

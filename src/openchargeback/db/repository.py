@@ -153,6 +153,10 @@ class Import:
     flagged_rows: int = 0
     flagged_cost: float = 0.0
     imported_at: str | None = None
+    # Rows the institution pays for directly (imports.paid_centrally): in the
+    # file, deliberately not billed, and counted so the import still adds up.
+    central_rows: int = 0
+    central_cost: float = 0.0
 
 
 @dataclass
@@ -1016,6 +1020,8 @@ class Database:
                     total_cost=import_record.total_cost,
                     flagged_rows=import_record.flagged_rows,
                     flagged_cost=import_record.flagged_cost,
+                    central_rows=import_record.central_rows,
+                    central_cost=import_record.central_cost,
                 )
             )
             return int(result.inserted_primary_key[0])  # type: ignore[index]

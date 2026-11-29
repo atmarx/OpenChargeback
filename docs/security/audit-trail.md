@@ -47,7 +47,7 @@ These are the events actually emitted by `openchargeback.audit`:
 
 | Event | Logged Data |
 |-------|-------------|
-| `import.completed` | filename, source, period, row_count, total_cost, flagged_count, user |
+| `import.completed` | filename, source, period, row_count, total_cost, flagged_count, central_rows, central_cost, rejected_rows, rejected_cost, user |
 
 ### Export Events
 

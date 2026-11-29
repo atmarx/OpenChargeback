@@ -280,3 +280,33 @@ def test_v12_statement_collision_keeps_the_one_that_was_sent(v9_db):
     assert rows[0][1] == "zorp@example.edu"
     assert rows[0][2] is not None
     db.close()
+
+
+def test_v13_imports_gain_central_columns_and_old_rows_read_zero(v9_db):
+    """An import logged before paid_centrally existed had no central rows."""
+    conn = sqlite3.connect(v9_db)
+    conn.executescript("""
+        CREATE TABLE imports (
+            id INTEGER PRIMARY KEY,
+            filename VARCHAR(500) NOT NULL,
+            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            billing_period_id INTEGER NOT NULL REFERENCES billing_periods(id) ON DELETE CASCADE,
+            row_count INTEGER,
+            total_cost FLOAT,
+            flagged_rows INTEGER DEFAULT 0,
+            flagged_cost FLOAT DEFAULT 0,
+            imported_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO imports (id, filename, source_id, billing_period_id, row_count, total_cost)
+            VALUES (1, 'azure_2025-01.csv', 1, 1, 3, 33.75);
+    """)
+    conn.commit()
+    conn.close()
+
+    db = Database(v9_db)
+    db.initialize()
+    old = db.get_import_by_id(1)
+    assert old is not None
+    assert (old.row_count, old.total_cost) == (3, 33.75)
+    assert (old.central_rows, old.central_cost) == (0, 0.0)
+    db.close()

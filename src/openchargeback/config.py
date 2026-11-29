@@ -205,6 +205,35 @@ class KnownSourceConfig(BaseModel):
     account_code: str = ""  # Default account code for this source
 
 
+class PaidCentrallyRule(BaseModel):
+    """Charges the institution pays for directly, outside chargeback.
+
+    A row matching any rule is never billed, never flagged and never an error.
+    It is counted and totaled under the rule's name instead, so the bill and
+    the import still add up.  A row that matches is central even if it carries
+    tags: something else (an almanac-style FOCUS export, say) bills that spend
+    to PIs, and billing it here as well would charge it twice.
+
+    The pattern is a case-insensitive regex searched in the named FOCUS column.
+    """
+
+    name: str
+    column: Literal["ResourceId", "ResourceName", "ServiceName"]
+    pattern: str
+
+    @field_validator("pattern")
+    @classmethod
+    def pattern_compiles(cls, v: str) -> str:
+        """Refuse a bad regex at startup, not on the first import that hits it."""
+        if not v:
+            raise ValueError("a paid_centrally pattern can't be empty: it would match every row")
+        try:
+            re.compile(v)
+        except re.error as e:
+            raise ValueError(f"paid_centrally pattern {v!r} is not a valid regex: {e}") from e
+        return v
+
+
 class JournalConfig(BaseModel):
     """Configuration for journal/GL export."""
 
@@ -272,6 +301,10 @@ class ImportConfig(BaseModel):
     # Per-row errors are worth reporting, but a systematically bad file (every
     # row missing pi_email, say) would otherwise build one string per row.
     max_errors_reported: int = 100
+
+    # Resources the institution pays for itself, e.g. an AI platform whose
+    # usage another system bills to PIs.  See PaidCentrallyRule.
+    paid_centrally: list[PaidCentrallyRule] = Field(default_factory=list)
 
 
 class WebConfig(BaseModel):

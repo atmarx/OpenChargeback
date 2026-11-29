@@ -243,6 +243,53 @@ imports:
 | `max_errors_reported` | 100 | How many per-row errors are retained. A file that is wrong in a systematic way — every row missing `pi_email`, say — would otherwise build one error string per row. The rest are counted, and the count is reported. |
 | `temp_dir` | `./instance/tmp` | Where an upload is spooled and staged while it is parsed. Defaults to the instance directory rather than `/tmp` — see below. |
 
+#### Resources the institution pays for itself
+
+Some resources show up on the provider's bill but shouldn't be charged back
+through OpenChargeback.  Typically IT pays for a shared platform directly, and
+something else bills its usage to PIs.  For example, an AI gateway like
+LiteLLM meters calls to an Azure AI Foundry deployment and produces its own
+FOCUS export.  Those resources are usually untagged, so without a rule every
+one of their rows is refused as `Missing pi_email tag`.  That buries the
+refusals you actually need to see, and their cost isn't totaled anywhere.
+
+Name them instead:
+
+```yaml
+imports:
+  paid_centrally:
+    - name: Azure AI Foundry          # shown on the import result and log
+      column: ServiceName             # ResourceId, ResourceName or ServiceName
+      pattern: "^Foundry"             # case-insensitive regex, searched
+    - name: Shared AI gateway
+      column: ResourceId
+      pattern: "/resourceGroups/rg-ai-gateway/"
+```
+
+A row that matches any rule is **never billed, never flagged and never an
+error**.  It's counted and totaled under the rule's name on the import result,
+in the import log (`central_rows`, `central_cost`) and in the
+`import.completed` audit event.  Each import's detail page then shows billed +
+paid centrally.  Compare that with the provider's invoice: the difference is
+what IT absorbed and what the other system allocated.
+
+A matching row is central **even if it carries tags**.  If another system bills
+that spend to PIs, billing it here as well would charge it twice.  The rules
+are checked before the tags are read, in the order listed, and the first match
+wins.  A bad regex stops the app at startup, not at the first import that
+reaches it.
+
+#### Files with some refused rows
+
+A row-level problem, such as a missing `pi_email` or an unreadable cost,
+refuses that row and nothing else.  The rest of the file imports.  When that
+happens the import still counts as an import.  The file is archived for the
+close package and the `import.completed` event is written, with
+`rejected_rows` and `rejected_cost` (the refused rows' `BilledCost`, where it
+was readable).  The web import shows the refused rows beside the imported
+ones, and the CLI still exits non-zero so a script can tell.  A file where
+*nothing* lands is a failed import, as before.
+
 #### Why uploads do not use `/tmp`
 
 An upload is written to disk by the web layer **before the application sees

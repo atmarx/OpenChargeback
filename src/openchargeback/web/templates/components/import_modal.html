@@ -507,6 +507,11 @@
     color: var(--text-muted);
 }
 
+/* Rows refused from a file that otherwise imported: said plainly, not alarmed. */
+.result-item-warning {
+    color: var(--warning);
+}
+
 /* Dark Mode
    The status colours below are the light palette's pastels re-expressed as
    translucent tints of the theme accents, the same way app.css handles
@@ -1037,6 +1042,13 @@ function showResults(result) {
                     : escapeHtml(r.error)
                 }
             </div>
+            ${(r.central || []).map(c => `
+                <div class="result-item-stats">Paid centrally, not billed: ${escapeHtml(c.rule)} — ${c.rows} rows, $${c.cost.toFixed(2)}</div>
+            `).join('')}
+            ${r.success && r.rejected_rows ? `
+                <div class="result-item-stats result-item-warning">
+                    ${r.rejected_rows} row(s) refused, $${r.rejected_cost.toFixed(2)} not billed: ${escapeHtml(r.warning || '')}
+                </div>` : ''}
         </div>
     `).join('');
 

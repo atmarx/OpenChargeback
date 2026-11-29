@@ -54,7 +54,7 @@ completeness is ours.
 Human-readable key=value pairs:
 
 ```
-2026-01-08T12:15:00Z INFO  import.completed source=aws filename=billing.csv row_count=89 period=2025-01 total_cost=12543.87 flagged_count=2 user=system
+2026-01-08T12:15:00Z INFO  import.completed source=aws filename=billing.csv row_count=89 period=2025-01 total_cost=12543.87 flagged_count=2 central_rows=0 central_cost=0.0 rejected_rows=0 rejected_cost=0.0 user=system
 2026-01-08T12:20:10Z INFO  email.error recipient=smith@example.edu subject="Cloud charges 2025-01" status=error error="SMTP timeout"
 2026-01-08T12:22:41Z INFO  auth.login username=jdoe role=admin method=database source_ip=10.10.1.44 user=jdoe
 ```
@@ -64,7 +64,7 @@ Human-readable key=value pairs:
 Machine-parseable JSON:
 
 ```json
-{"timestamp":"2026-01-08T12:15:00Z","level":"INFO","event":"import.completed","event_type":"import","action":"completed","source":"aws","filename":"billing.csv","row_count":89,"period":"2025-01","total_cost":12543.87,"flagged_count":2,"user":"system"}
+{"timestamp":"2026-01-08T12:15:00Z","level":"INFO","event":"import.completed","event_type":"import","action":"completed","source":"aws","filename":"billing.csv","row_count":89,"period":"2025-01","total_cost":12543.87,"flagged_count":2,"central_rows":0,"central_cost":0.0,"rejected_rows":0,"rejected_cost":0.0,"user":"system"}
 {"timestamp":"2026-01-08T12:22:41Z","level":"INFO","event":"auth.login","event_type":"auth","action":"login","username":"jdoe","role":"admin","method":"database","source_ip":"10.10.1.44","user":"jdoe"}
 ```
 
@@ -155,7 +155,7 @@ verified against the code by `tests/test_audit_events.py`.
 
 | Event | Description |
 |-------|-------------|
-| `import.completed` | A source file was imported (carries `flagged_count`) |
+| `import.completed` | A source file was imported, in full or in part (carries `flagged_count`, plus `central_*` for rows paid centrally and `rejected_*` for rows refused) |
 | `export.journal` | A journal was exported |
 | `export.close_package` | A period close package was downloaded |
 | `statement.generated` | A statement PDF was created |

@@ -148,6 +148,12 @@ imports:
   max_upload_mb: 64          # Whole POST body, so this covers multi-file uploads
   max_rows_per_file: 1000000 # Checked after parse, before any row is written
   max_errors_reported: 100   # Per-row errors kept; the rest are counted, not stored
+  # Resources the institution pays for directly: in the file, never billed,
+  # counted per rule.  See docs/getting-started/configuration.md.
+  paid_centrally: []
+  #  - name: Azure AI Foundry
+  #    column: ServiceName      # ResourceId, ResourceName or ServiceName
+  #    pattern: "^Foundry"      # case-insensitive regex
 
 # Journal/GL export configuration
 journal:

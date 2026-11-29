@@ -73,8 +73,17 @@ def log_import(
     total_cost: float,
     flagged_count: int = 0,
     user: str | None = None,
+    central_rows: int = 0,
+    central_cost: float = 0.0,
+    rejected_rows: int = 0,
+    rejected_cost: float = 0.0,
 ) -> None:
-    """Log a data import event."""
+    """Log a data import event.
+
+    central_* are rows paid centrally (imports.paid_centrally) and rejected_*
+    are rows refused for a row-level error.  Neither is billed; both are here
+    so the event accounts for the whole file, not just what landed.
+    """
     _emit(
         "import",
         "completed",
@@ -84,6 +93,10 @@ def log_import(
         row_count=row_count,
         total_cost=round(total_cost, 2),
         flagged_count=flagged_count,
+        central_rows=central_rows,
+        central_cost=round(central_cost, 2),
+        rejected_rows=rejected_rows,
+        rejected_cost=round(rejected_cost, 2),
         user=user or "system",
     )
 

@@ -115,6 +115,20 @@
                         {% endif %}
                     </td>
                 </tr>
+                {% if import_record.central_rows %}
+                <tr>
+                    <td style="font-weight: 500;">Paid Centrally</td>
+                    <td>
+                        {{ import_record.central_rows }} rows
+                        (<span class="font-mono">{{ import_record.central_cost | currency }}</span>),
+                        in the file and not billed: paid directly under <code>imports.paid_centrally</code>
+                    </td>
+                </tr>
+                <tr>
+                    <td style="font-weight: 500;">Billed + Paid Centrally</td>
+                    <td class="font-mono">{{ (import_record.total_cost + import_record.central_cost) | currency }}</td>
+                </tr>
+                {% endif %}
             </tbody>
         </table>
     </div>

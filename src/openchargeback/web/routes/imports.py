@@ -223,8 +223,11 @@ async def upload_files(
                     original_filename=file.filename,
                 )
 
-                # Check for errors
-                if result.errors:
+                # Nothing landed: the file failed.  If some rows did land, the
+                # import happened, errors and all, and is archived and audited
+                # like any other -- otherwise the close package holds charges
+                # with no source file behind them.
+                if not result.landed:
                     results.append({
                         "filename": file.filename,
                         "success": False,
@@ -243,7 +246,7 @@ async def upload_files(
                         config=config,
                     )
 
-                    # Log successful import for audit trail
+                    # Log the import for the audit trail
                     audit.log_import(
                         filename=file.filename or "",
                         source=file_source,
@@ -252,6 +255,10 @@ async def upload_files(
                         total_cost=result.total_cost,
                         flagged_count=result.flagged_rows,
                         user=user.display_name,
+                        central_rows=result.central_rows,
+                        central_cost=result.central_cost,
+                        rejected_rows=result.rejected_rows,
+                        rejected_cost=result.rejected_cost,
                     )
                     results.append({
                         "filename": file.filename,
@@ -263,6 +270,13 @@ async def upload_files(
                         "inserted_rows": result.inserted_rows,
                         "updated_rows": result.updated_rows,
                         "skipped_rows": result.skipped_rows,
+                        "central": [
+                            {"rule": rule, "rows": int(t["rows"]), "cost": t["cost"]}
+                            for rule, t in result.central_by_rule.items()
+                        ],
+                        "rejected_rows": result.rejected_rows,
+                        "rejected_cost": result.rejected_cost,
+                        "warning": _summarize_errors(result) if result.errors else None,
                     })
 
             except Exception as e:

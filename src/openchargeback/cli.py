@@ -127,14 +127,26 @@ def ingest(
         table.add_row("Total Cost", fmt_currency(result.total_cost, config))
         table.add_row("Flagged Rows", str(result.flagged_rows))
         table.add_row("Flagged Cost", fmt_currency(result.flagged_cost, config))
+        for rule, tally in result.central_by_rule.items():
+            table.add_row(
+                f"Paid Centrally: {rule}",
+                f"{int(tally['rows'])} rows, {fmt_currency(tally['cost'], config)} (not billed)",
+            )
+        if result.rejected_rows:
+            table.add_row(
+                "Rejected Rows",
+                f"{result.rejected_rows} rows, {fmt_currency(result.rejected_cost, config)} (not billed)",
+            )
 
         console.print(table)
 
-        if not dry_run and db and not result.errors:
+        if not dry_run and db and result.landed:
             # Same forensic guarantees as the web upload path: retain the
             # original source file for the close package and write the
             # audit-trail entry. A CLI-driven month must not produce a close
-            # package with an empty inputs/ directory.
+            # package with an empty inputs/ directory.  That holds when some
+            # rows were refused, too: the rest are in the database, so the
+            # file they came from belongs in the package.
             content = file.read_bytes()
             for imported_period in result.periods:
                 archive_input_file(
@@ -152,14 +164,25 @@ def ingest(
                     total_cost=result.total_cost,
                     flagged_count=result.flagged_rows,
                     user=_cli_user(),
+                    central_rows=result.central_rows,
+                    central_cost=result.central_cost,
+                    rejected_rows=result.rejected_rows,
+                    rejected_cost=result.rejected_cost,
                 )
 
         if result.errors:
-            console.print(f"\n[red]Errors ({len(result.errors)}):[/red]")
+            console.print(f"\n[red]Errors ({result.total_errors:,}):[/red]")
             for error in result.errors[:10]:  # Show first 10
                 console.print(f"  - {error}")
-            if len(result.errors) > 10:
-                console.print(f"  ... and {len(result.errors) - 10} more")
+            if result.total_errors > 10:
+                console.print(f"  ... and {result.total_errors - 10:,} more")
+            if result.landed and not dry_run:
+                # The rows that passed are in. Say so, rather than let the
+                # nonzero exit read as "nothing happened".
+                console.print(
+                    f"[yellow]The other {result.total_rows:,} row(s) were imported, "
+                    "and the file is archived for the close package.[/yellow]"
+                )
             # Scripted pipelines need a nonzero exit to detect a bad import.
             raise typer.Exit(1)
 

@@ -346,6 +346,15 @@ def _run_migrations(conn: Any, from_version: int, to_version: int) -> None:
             WHERE billing_period_id IN ({open_periods})
         """))
 
+    if from_version < 13 <= to_version:
+        # v13: imports record rows paid centrally (imports.paid_centrally).
+        # Existing imports had none, so 0 is the truth for them, not a guess.
+        for col, sql_type in (("central_rows", "INTEGER"), ("central_cost", "FLOAT")):
+            try:
+                conn.execute(text(f"ALTER TABLE imports ADD COLUMN {col} {sql_type} DEFAULT 0"))
+            except Exception:
+                pass  # Column may already exist
+
 
 def get_dialect(engine: Engine) -> str:
     """Get the database dialect name (sqlite, postgresql)."""
