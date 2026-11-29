@@ -116,21 +116,80 @@ class TestRowCap:
         assert result.errors == []
 
 
+class _Captured:
+    """What the middleware sent back, in the shape the assertions read."""
+
+    def __init__(self, status_code: int, body: bytes) -> None:
+        self.status_code = status_code
+        self.body = body
+
+
+def _run_middleware(
+    headers: dict[str, str],
+    chunks: list[bytes],
+    max_bytes: int,
+    temp_dir: Path | None = None,
+    downstream=None,
+):
+    """Drive the middleware as ASGI.  Returns (response, chunks_pulled).
+
+    The default downstream app reads the whole body, then answers
+    PASSED-THROUGH -- so a refusal proves the middleware, not the app, said no.
+    """
+    pulled = 0
+
+    async def receive():
+        nonlocal pulled
+        if pulled < len(chunks):
+            pulled += 1
+            return {
+                "type": "http.request",
+                "body": chunks[pulled - 1],
+                "more_body": pulled < len(chunks),
+            }
+        return {"type": "http.disconnect"}
+
+    async def read_all_then_answer(scope, receive, send):
+        more = True
+        while more:
+            message = await receive()
+            more = message.get("more_body", False)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"PASSED-THROUGH"})
+
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    middleware = RequestSizeLimitMiddleware(
+        downstream or read_all_then_answer,
+        max_bytes=max_bytes,
+        temp_dir=temp_dir or Path(tempfile.gettempdir()),
+    )
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/imports/upload",
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+    }
+    asyncio.run(middleware(scope, receive, send))
+
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    if body == b"PASSED-THROUGH":
+        return "PASSED-THROUGH", pulled
+    return _Captured(status, body), pulled
+
+
 class TestRequestSizeLimit:
     """An oversized body is refused before anything buffers it."""
 
     @staticmethod
     def _dispatch(content_length: str | None, max_bytes: int, temp_dir: Path | None = None):
-        class FakeRequest:
-            headers = {} if content_length is None else {"content-length": content_length}
-
-        async def call_next(_request):
-            return "PASSED-THROUGH"
-
-        middleware = RequestSizeLimitMiddleware.__new__(RequestSizeLimitMiddleware)
-        middleware._max_bytes = max_bytes
-        middleware._temp_dir = temp_dir or Path(tempfile.gettempdir())
-        return asyncio.run(middleware.dispatch(FakeRequest(), call_next))
+        headers = {} if content_length is None else {"content-length": content_length}
+        response, _ = _run_middleware(headers, [b"x"], max_bytes, temp_dir)
+        return response
 
     def test_oversized_body_is_refused_with_the_limit_named(self):
         response = self._dispatch(str(65 * 1024 * 1024), 64 * 1024 * 1024)
@@ -144,11 +203,135 @@ class TestRequestSizeLimit:
         assert self._dispatch(str(1024), 64 * 1024 * 1024) == "PASSED-THROUGH"
 
     def test_a_missing_content_length_is_not_guessed_at(self):
-        # Chunked uploads carry no length; the route counts bytes instead.
+        # No length is not refused up front -- it is counted instead (below).
         assert self._dispatch(None, 64 * 1024 * 1024) == "PASSED-THROUGH"
 
     def test_a_junk_content_length_is_not_treated_as_oversized(self):
-        assert self._dispatch("not-a-number", 1) == "PASSED-THROUGH"
+        assert self._dispatch("not-a-number", 1024) == "PASSED-THROUGH"
+
+
+class TestChunkedBodyIsCounted:
+    """A body with no Content-Length is cut off at the same limit.
+
+    The hole this closes: FastAPI parses a multipart body -- spooling file
+    parts to disk -- before a route's auth dependency runs.  A chunked request
+    skipped the declared-size check, so an anonymous client could stream an
+    unbounded upload onto the instance volume and only then be sent to /login.
+    """
+
+    MB = 1024 * 1024
+
+    def test_a_chunked_body_over_the_limit_is_refused(self):
+        response, _ = _run_middleware({}, [b"x" * self.MB] * 5, max_bytes=2 * self.MB)
+
+        assert response.status_code == 413
+        assert b"2 MB" in response.body
+
+    def test_reading_stops_at_the_limit_not_at_the_end(self):
+        # 100 chunks offered, limit is 2 -- the third chunk crosses it, and
+        # nothing after that is pulled off the wire.
+        _, pulled = _run_middleware({}, [b"x" * self.MB] * 100, max_bytes=2 * self.MB)
+
+        assert pulled == 3
+
+    def test_a_chunked_body_within_the_limit_passes_through(self):
+        response, pulled = _run_middleware({}, [b"x" * self.MB] * 2, max_bytes=2 * self.MB)
+
+        assert response == "PASSED-THROUGH"
+        assert pulled == 2
+
+    def test_a_body_longer_than_its_declared_length_is_still_cut_off(self):
+        # A small Content-Length passes the up-front check; the count still holds.
+        response, _ = _run_middleware(
+            {"content-length": "10"}, [b"x" * self.MB] * 5, max_bytes=2 * self.MB
+        )
+
+        assert response.status_code == 413
+
+    def test_the_apps_own_reaction_is_replaced_by_the_413(self):
+        # FastAPI turns a failed form parse into a 400.  The operator should
+        # hear "too big", not "malformed".
+        async def swallow_and_answer_400(scope, receive, send):
+            try:
+                while (await receive()).get("more_body"):
+                    pass
+            except Exception:
+                pass
+            await send({"type": "http.response.start", "status": 400, "headers": []})
+            await send({"type": "http.response.body", "body": b"parse error"})
+
+        response, _ = _run_middleware(
+            {}, [b"x" * self.MB] * 5, max_bytes=2 * self.MB, downstream=swallow_and_answer_400
+        )
+
+        assert response.status_code == 413
+
+    def test_an_anonymous_chunked_upload_is_refused_before_login(self, tmp_path: Path):
+        # End to end through the real app: no session cookie, no length.
+        # Before the count, this streamed every byte to disk and then got a
+        # 302 to /login.
+        from openchargeback.web.app import create_app
+
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(
+            "dev_mode: true\n"
+            f"database:\n  path: {tmp_path / 'billing.db'}\n"
+            f"imports:\n  temp_dir: {tmp_path / 'tmp'}\n  max_upload_mb: 1\n"
+            'web:\n  secret_key: "' + "x" * 48 + '"\n'
+        )
+        app = create_app(cfg)
+
+        boundary = "vexboundary"
+        head = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="files"; filename="a.csv"\r\n'
+            "Content-Type: text/csv\r\n\r\n"
+        ).encode()
+        chunks = [head] + [b"A" * self.MB] * 50 + [f"\r\n--{boundary}--\r\n".encode()]
+
+        pulled = 0
+
+        async def receive():
+            nonlocal pulled
+            if pulled < len(chunks):
+                pulled += 1
+                return {
+                    "type": "http.request",
+                    "body": chunks[pulled - 1],
+                    "more_body": pulled < len(chunks),
+                }
+            return {"type": "http.disconnect"}
+
+        sent: list[dict] = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/imports/upload",
+            "raw_path": b"/imports/upload",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"testserver"),
+                (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
+                (b"transfer-encoding", b"chunked"),
+            ],
+            "client": ("127.0.0.1", 1),
+            "server": ("testserver", 80),
+            "app": app,
+        }
+        asyncio.run(app(scope, receive, send))
+
+        status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+        assert status == 413
+        # Cut off just past 1 MB, not after all 50.
+        assert pulled <= 3
 
 
 class TestBatchedUpsert:

@@ -7,10 +7,11 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from openchargeback import audit
 from openchargeback.config import load_config
@@ -63,7 +64,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
+class _BodyTooLarge(Exception):
+    """Raised from inside ``receive`` once a body passes the limit."""
+
+
+class RequestSizeLimitMiddleware:
     """Refuse an oversized request body before anything buffers it.
 
     Without this the whole upload is spooled and parsed first, and only then
@@ -73,33 +78,44 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
     enforced early, is the difference between "your file is too big" and
     "something went wrong".
 
-    A request with no Content-Length (chunked) cannot be checked here; the
-    upload route counts bytes as it streams them and stops at the same limit.
+    Two checks, because a client chooses whether to say how big its body is:
+
+    - A declared Content-Length over the limit is refused before a byte of the
+      body is read.
+    - Every body is also *counted* as it arrives, and cut off the moment it
+      passes the limit.  This is the one that matters against a hostile
+      client.  A chunked request carries no Content-Length, and FastAPI parses
+      a multipart body -- spooling its file parts to disk -- before it runs a
+      route's auth dependency.  Without the count, an anonymous client could
+      stream an unbounded body onto the instance volume and only be told to
+      log in once it stopped.
+
+    Pure ASGI rather than ``BaseHTTPMiddleware`` so the count wraps the
+    ``receive`` the parser actually reads from.
     """
 
     def __init__(self, app: ASGIApp, max_bytes: int, temp_dir: Path) -> None:
-        super().__init__(app)
+        self.app = app
         self._max_bytes = max_bytes
         self._temp_dir = temp_dir
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        content_length = request.headers.get("content-length")
-        if not (content_length and content_length.isdigit()):
-            return await call_next(request)
-        declared = int(content_length)
+    def _too_large(self) -> Response:
+        limit_mb = self._max_bytes // (1024 * 1024)
+        return JSONResponse(
+            {
+                "error": (
+                    f"Upload is larger than the {limit_mb} MB limit. Split the "
+                    "export by month or source, or raise imports.max_upload_mb "
+                    "in config."
+                )
+            },
+            status_code=413,
+        )
 
+    def _refuse_declared(self, declared: int) -> Response | None:
+        """The refusal for a declared body size, or None to let it through."""
         if declared > self._max_bytes:
-            limit_mb = self._max_bytes // (1024 * 1024)
-            return JSONResponse(
-                {
-                    "error": (
-                        f"Upload is larger than the {limit_mb} MB limit. Split the "
-                        "export by month or source, or raise imports.max_upload_mb "
-                        "in config."
-                    )
-                },
-                status_code=413,
-            )
+            return self._too_large()
 
         # Room for the spooled body plus the file staged out of it.  Without
         # this the multipart parser fills the disk and dies there, upstream of
@@ -118,7 +134,53 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
                 },
                 status_code=507,
             )
-        return await call_next(request)
+        return None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        content_length = Headers(scope=scope).get("content-length")
+        if content_length and content_length.isdigit():
+            refusal = self._refuse_declared(int(content_length))
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
+
+        received = 0
+        exceeded = False
+        response_started = False
+
+        async def counted_receive() -> Message:
+            nonlocal received, exceeded
+            if exceeded:
+                raise _BodyTooLarge
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self._max_bytes:
+                    exceeded = True
+                    raise _BodyTooLarge
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal response_started
+            # Once the body is cut off, whatever the app makes of that (FastAPI
+            # turns a failed form parse into a 400) is not the answer -- ours is.
+            if exceeded:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except Exception:
+            if not exceeded:
+                raise
+        if exceeded and not response_started:
+            await self._too_large()(scope, receive, send)
 
 
 def simple_markdown(text: str) -> str:
