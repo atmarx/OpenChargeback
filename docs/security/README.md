@@ -51,7 +51,7 @@ This section documents OpenChargeback's security model for auditors, security te
 | Session hijacking | Secure cookies, HTTPS, sessions revoked at logout and on password change |
 | SQL injection | Parameterized queries (SQLAlchemy) |
 | XSS | Template escaping (Jinja2) |
-| CSRF | Session-based auth, SameSite cookies |
+| CSRF | Origin/Referer must match the host on every state-changing request; SameSite cookies |
 | Unauthorized access | Role-based permissions |
 
 ### Out of Scope

@@ -317,6 +317,23 @@ class WebConfig(BaseModel):
     session_lifetime_hours: int = 8
     users: dict[str, WebUserConfig] = Field(default_factory=dict)
     password_requirements: PasswordRequirements = Field(default_factory=PasswordRequirements)
+    # Other origins allowed to send state-changing requests, beyond the host
+    # the request names.  Only needed when a proxy rewrites the Host header so
+    # the app sees a different name than the browser used.  Exact origins:
+    # scheme, host and optional port; no wildcards, no paths.
+    trusted_origins: list[str] = Field(default_factory=list)
+
+    @field_validator("trusted_origins")
+    @classmethod
+    def exact_origins_only(cls, v: list[str]) -> list[str]:
+        """A wildcard here would quietly turn the CSRF check off."""
+        for origin in v:
+            if not re.fullmatch(r"https?://[a-z0-9.-]+(:[0-9]+)?", origin):
+                raise ValueError(
+                    f"web.trusted_origins entries must be exact origins like "
+                    f"https://chargeback.example.edu, not {origin!r}"
+                )
+        return v
 
     @field_validator("secret_key", mode="before")
     @classmethod

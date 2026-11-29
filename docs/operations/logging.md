@@ -180,6 +180,7 @@ verified against the code by `tests/test_audit_events.py`.
 | `auth.logout` | Explicit logout |
 | `auth.session_invalidated` | Validly signed session refused — user deleted, logged out, or password changed (`reason`) |
 | `auth.password_change_failed` | Self-service password change rejected |
+| `auth.cross_origin_refused` | State-changing request from another site refused (CSRF) |
 | `settings.changed` | Runtime settings modified |
 | `settings.data_reset` | Dev-mode destructive data reset |
 

@@ -3,6 +3,7 @@
 import re
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
@@ -10,7 +11,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from openchargeback import audit
@@ -183,6 +184,75 @@ class RequestSizeLimitMiddleware:
             await self._too_large()(scope, receive, send)
 
 
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _origin_netloc(value: str) -> str | None:
+    """The host[:port] of an Origin or Referer value; None if it has none."""
+    parsed = urlsplit(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return parsed.netloc.lower()
+
+
+class SameOriginWriteMiddleware:
+    """Refuse a state-changing request sent from another site.
+
+    The session cookie is SameSite=lax, which stops a POST from an unrelated
+    site carrying it -- but "site" means the registrable domain.  Any page on
+    any *.xram.net or *.drexel.edu host is the same site, so an XSS or a
+    user-hosted page anywhere under the institution's domain could drive every
+    form in OCB as whoever is logged in.  There are no CSRF tokens, so this is
+    the check.
+
+    A browser names the page that sent the request in Origin (and Referer).
+    For an unsafe method, that must be this host -- or one of
+    web.trusted_origins, for a proxy that rewrites Host.  A request carrying
+    neither header is let through: browsers always send Origin on a POST, so
+    a request without one is curl or a script, which a forged form cannot be.
+    ``Origin: null`` (sandboxed frames, some redirects) is refused.
+    """
+
+    def __init__(self, app: ASGIApp, trusted_origins: list[str] | None = None) -> None:
+        self.app = app
+        self._trusted = {
+            netloc for o in (trusted_origins or []) if (netloc := _origin_netloc(o))
+        }
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in _UNSAFE_METHODS:
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        host = (headers.get("host") or "").lower()
+        claimed = headers.get("origin") or headers.get("referer")
+        if claimed is None:
+            await self.app(scope, receive, send)
+            return
+
+        netloc = _origin_netloc(claimed)
+        if netloc is not None and (netloc == host or netloc in self._trusted):
+            await self.app(scope, receive, send)
+            return
+
+        client = scope.get("client")
+        audit.log_cross_origin_refused(
+            method=scope["method"],
+            path=scope.get("path", ""),
+            origin=claimed,
+            host=host,
+            source_ip=client[0] if client else None,
+        )
+        response = PlainTextResponse(
+            "Refused: this request came from another site.  If you were using "
+            "OpenChargeback and saw this, the server's address may be rewritten "
+            "by a proxy; ask the administrator to set web.trusted_origins.",
+            status_code=403,
+        )
+        await response(scope, receive, send)
+
+
 def simple_markdown(text: str) -> str:
     """Convert basic markdown to HTML."""
     # Escape HTML
@@ -288,6 +358,10 @@ def create_app(config_path: Path | None = None) -> FastAPI:
         max_bytes=config.imports.max_upload_mb * 1024 * 1024,
         temp_dir=upload_temp_dir,
     )
+
+    # Refuse state-changing requests sent from another site (CSRF).  Before
+    # the body is read: a forged request should cost nothing to turn away.
+    app.add_middleware(SameOriginWriteMiddleware, trusted_origins=config.web.trusted_origins)
 
     # Session middleware for authentication
     # Check config first, then fall back to WEB_SECRET_KEY env var

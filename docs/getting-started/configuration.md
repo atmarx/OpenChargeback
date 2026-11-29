@@ -89,6 +89,10 @@ web:
     require_lowercase: false
     require_numbers: false
     require_special_chars: false
+  # Only if a proxy rewrites the Host header: the address browsers actually
+  # use, so form posts aren't refused as cross-site (see Security >
+  # Authentication).  Exact origins, no wildcards.
+  trusted_origins: []
 
 # Automatic charge flagging rules
 review:

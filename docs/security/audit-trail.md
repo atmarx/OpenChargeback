@@ -102,6 +102,7 @@ These are the events actually emitted by `openchargeback.audit`:
 | `auth.logout` | username, source_ip, user |
 | `auth.session_invalidated` | username, reason, source_ip, user |
 | `auth.password_change_failed` | username, reason, user |
+| `auth.cross_origin_refused` | method, path, origin, host, source_ip |
 
 `method` records which credential store answered: `database`, `config`, or
 `recovery`.  A **recovery login bypasses the database entirely** and is the

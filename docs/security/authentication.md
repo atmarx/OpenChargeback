@@ -103,7 +103,30 @@ web:
 - Cookie contents are signed with `secret_key` — the app refuses to start without a real key
 - Cookie is HTTP-only (not accessible to JavaScript)
 - Cookie is Secure when `https_only` is enabled (default in production, disabled only in dev_mode)
-- SameSite attribute prevents CSRF
+- SameSite=lax keeps an unrelated site's POST from carrying the cookie
+
+### Cross-Site Request Forgery
+
+SameSite alone isn't enough.  "Site" means the registrable domain, so every
+page on every host under your institution's domain counts as the same site:
+an XSS on any of them could submit OpenChargeback's forms as whoever is
+logged in.
+
+So every state-changing request (POST, PUT, PATCH, DELETE) must name this
+host in its `Origin` header, or in `Referer` if `Origin` is absent.  Anything
+else gets a 403 and an `auth.cross_origin_refused` audit event.  A request
+with neither header is allowed: browsers always send `Origin` on a POST, so
+it comes from a script or curl, which a forged form can't be.
+
+If a reverse proxy rewrites the `Host` header, the app sees a different name
+than the browser used, and every form post is refused.  Name the address
+browsers actually use:
+
+```yaml
+web:
+  trusted_origins:
+    - https://chargeback.example.edu
+```
 
 ## Roles and Permissions
 

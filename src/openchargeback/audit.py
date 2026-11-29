@@ -491,6 +491,30 @@ def log_password_change_failed(
     )
 
 
+
+def log_cross_origin_refused(
+    method: str,
+    path: str,
+    origin: str,
+    host: str,
+    source_ip: str | None = None,
+) -> None:
+    """Log a state-changing request refused because it came from another site.
+
+    The browser names the page that sent a form in its Origin (or Referer)
+    header.  One that doesn't match this host is a cross-site request forgery
+    attempt, or a proxy rewriting Host that web.trusted_origins should name.
+    """
+    _emit(
+        "auth",
+        "cross_origin_refused",
+        method=method,
+        path=path,
+        origin=origin,
+        host=host,
+        source_ip=source_ip or "unknown",
+    )
+
 # Settings events
 def log_settings_changed(
     setting: str,
