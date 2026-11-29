@@ -58,13 +58,37 @@ def _dependency_calls(dependant):
     return calls
 
 
+def _api_routes(routes):
+    """Every APIRoute the app serves, at any depth.
+
+    FastAPI 0.165 stopped copying an included router's routes into
+    app.routes: each include_router is one _IncludedRouter node holding the
+    original router.  Walking app.routes for APIRoutes then found only
+    /health, and this test passed while checking nothing.  original_router is
+    private, so if it moves again the floor below fails loudly instead.
+    """
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            yield from _api_routes(inner.routes)
+
+
 def test_every_mutating_route_is_role_guarded(tmp_path):
     app = create_app(_config(tmp_path))
 
+    routes = list(_api_routes(app.routes))
+    mutating = [r for r in routes if r.methods & _MUTATING]
+    # A floor, so the walk can't come back empty and pass: 24 state-changing
+    # routes of 54 on 2026-11-29.
+    assert len(mutating) >= 20, (
+        f"found only {len(mutating)} mutating routes of {len(routes)}: the route "
+        "walk no longer sees inside included routers"
+    )
+
     unguarded = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in routes:
         if not (route.methods & _MUTATING):
             continue
         if route.path in _SELF_SERVICE_OR_PUBLIC:
