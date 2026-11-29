@@ -19,9 +19,29 @@ PERIOD=$((RESET_MINUTES * 60))
 
 app=""
 nap=""
+# TERM, then KILL if it hasn't gone in 10 seconds.  A request stuck in a
+# backtracking regex holds the GIL, and the app never gets to handle TERM.
+halt() {
+    kill "$app" 2>/dev/null
+    i=0
+    while kill -0 "$app" 2>/dev/null && [ "$i" -lt 10 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+    kill -9 "$app" 2>/dev/null
+    wait "$app" 2>/dev/null
+    app=""
+}
+
+# Can the app still answer?  A process that is alive but wedged passes kill -0.
+healthy() {
+    python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health', timeout=10)" \
+        >/dev/null 2>&1
+}
+
 stop() {
     [ -n "$nap" ] && kill "$nap" 2>/dev/null
-    [ -n "$app" ] && kill "$app" 2>/dev/null && wait "$app"
+    [ -n "$app" ] && halt
     exit 0
 }
 trap stop TERM INT
@@ -52,7 +72,12 @@ while :; do
     deadline=$(( ($(date +%s) / PERIOD + 1) * PERIOD ))
     # Short naps in the background, so TERM interrupts the wait at once and
     # an app that dies on its own is noticed (and the container exits, for
-    # docker to restart) instead of serving nothing until the hour.
+    # docker to restart) instead of serving nothing until the hour.  Every
+    # 30 seconds, /health too: three misses in a row (a visitor's regex, a
+    # login flood) and the app is killed and the seed restored early, rather
+    # than serving nothing until the hour, or forever if TERM can't land.
+    ticks=0
+    misses=0
     while [ "$(date +%s)" -lt "$deadline" ]; do
         if ! kill -0 "$app" 2>/dev/null; then
             echo "demo: the app exited on its own" >&2
@@ -61,10 +86,22 @@ while :; do
         sleep 5 & nap=$!
         wait "$nap"
         nap=""
+        ticks=$((ticks + 1))
+        if [ $((ticks % 6)) -eq 0 ]; then
+            if healthy; then
+                misses=0
+            else
+                misses=$((misses + 1))
+                echo "demo: /health missed ($misses of 3)" >&2
+                [ "$misses" -ge 3 ] && break
+            fi
+        fi
     done
 
-    echo "demo: reset"
-    kill "$app" 2>/dev/null
-    wait "$app"
-    app=""
+    if [ "$misses" -ge 3 ]; then
+        echo "demo: the app stopped answering; killing it and restoring the seed" >&2
+    else
+        echo "demo: reset"
+    fi
+    halt
 done
