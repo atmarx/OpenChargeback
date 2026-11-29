@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from starlette.routing import NoMatchFound
 
 from openchargeback.config import DemoConfig
 from openchargeback.web import demo
@@ -91,7 +92,10 @@ def test_sample_route_serves_listed_files_only(tmp_path):
 def test_no_banner_and_no_route_by_default(tmp_path):
     app = create_app(_write_config(tmp_path))
     assert "Public demo" not in _render_login(app)
-    assert not any(getattr(r, "path", "").startswith("/demo") for r in app.routes)
+    # Ask the router, not app.routes: since FastAPI 0.165 an included
+    # router's routes aren't listed there, so a walk finds nothing either way.
+    with pytest.raises(NoMatchFound):
+        app.url_path_for("sample_file", name="aws_2025-12.csv")
 
 
 def test_banner_on_login_page_with_signin_and_samples(tmp_path):
@@ -109,7 +113,7 @@ def test_banner_on_login_page_with_signin_and_samples(tmp_path):
     assert "<code>demo</code> / <code>demo</code>" in html
     assert 'href="/demo/samples/aws_2025-12.csv" download hx-boost="false"' in html
     assert "notes.txt" not in html
-    assert any(getattr(r, "path", "") == "/demo/samples/{name}" for r in app.routes)
+    assert app.url_path_for("sample_file", name="aws_2025-12.csv") == "/demo/samples/aws_2025-12.csv"
 
 
 def test_banner_escapes_its_config(tmp_path):
