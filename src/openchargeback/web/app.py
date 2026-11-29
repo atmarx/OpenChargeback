@@ -268,6 +268,16 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     templates.env.filters["currency"] = lambda v: f"{symbol}{v:,.2f}" if v else f"{symbol}0.00"
     templates.env.filters["markdown"] = simple_markdown
 
+    # The public demo's banner reads these on every page, login included,
+    # without each route having to pass them (see web/demo.py).
+    from openchargeback.web import demo
+
+    templates.env.globals["demo"] = config.demo
+    templates.env.globals["demo_samples"] = lambda: demo.list_samples(config.demo)
+    templates.env.globals["demo_reset_in"] = lambda: demo.minutes_until_reset(
+        config.demo.reset_minutes
+    )
+
     # Store templates in app state for routes to use
     app.state.templates = templates
 
@@ -305,6 +315,8 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     app.include_router(settings.router)
     app.include_router(users.router)
     app.include_router(help.router)
+    if config.demo.enabled:
+        app.include_router(demo.router)
 
     @app.on_event("startup")
     async def startup_sync_users() -> None:

@@ -294,6 +294,42 @@ class WebConfig(BaseModel):
         return v
 
 
+class DemoConfig(BaseModel):
+    """A public demo instance: say so on every page, and hand visitors files.
+
+    Off by default.  When on, every page (the login page too) carries a banner
+    with the shared sign-in, how long until the instance resets, and a list of
+    sample FOCUS files to import.  The reset itself is the deployment's job
+    (deploy/demo/entrypoint.sh wipes the instance on the hour); this block only
+    tells people it's coming.
+
+    The password here is shown to anyone who loads the page.  That's the point
+    of a demo login, and it's why this is never a real account's password: the
+    matching user in web.users should exist only on a demo instance.
+    """
+
+    enabled: bool = False
+    username: str = ""
+    password: str = ""
+    # Minutes between resets, counted from the top of the hour (UTC), so the
+    # banner and the entrypoint's loop agree without talking to each other.
+    reset_minutes: int = Field(default=60, ge=1, le=1440)
+    # CSV files offered for download at /demo/samples/<name>.  Only *.csv
+    # directly inside this directory are listed or served.
+    samples_dir: Path | None = None
+
+    @field_validator("reset_minutes")
+    @classmethod
+    def divides_a_day(cls, v: int) -> int:
+        """The entrypoint counts from the epoch, the banner from midnight UTC.
+
+        They agree only when the period divides a day evenly.
+        """
+        if 1440 % v:
+            raise ValueError("demo.reset_minutes must divide 1440 (a day) evenly")
+        return v
+
+
 class Config(BaseModel):
     """Root configuration model."""
 
@@ -310,6 +346,7 @@ class Config(BaseModel):
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     imports: ImportConfig = Field(default_factory=ImportConfig)
     journal: JournalConfig = Field(default_factory=JournalConfig)
+    demo: DemoConfig = Field(default_factory=DemoConfig)
 
 
 def load_config(config_path: Path | None = None) -> Config:

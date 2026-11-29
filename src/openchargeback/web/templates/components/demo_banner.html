@@ -1,0 +1,21 @@
+{# The public demo's banner (config: demo).  On every page, the login page
+   too, so a visitor knows the sign-in, that nothing they do here lasts, and
+   where to get a file to import.  hx-boost=false on the downloads: they're
+   attachments, and a boosted link would swap the CSV into the page. #}
+{% if demo.enabled %}
+{% set reset_in = demo_reset_in() %}
+{% set samples = demo_samples() %}
+<div class="demo-banner" role="note">
+    <strong>Public demo.</strong>
+    {% if demo.username %}Sign in as <code>{{ demo.username }}</code> / <code>{{ demo.password }}</code>.{% endif %}
+    Everything you do here is visible to other visitors, and the whole instance resets
+    in {{ reset_in }} minute{{ '' if reset_in == 1 else 's' }}
+    ({% if demo.reset_minutes == 60 %}on the hour{% else %}every {{ demo.reset_minutes }} minutes{% endif %}, UTC).
+    Don't upload real billing data.
+    {% if samples %}
+    <span class="demo-samples">FOCUS files to import:
+        {% for name in samples %}<a href="/demo/samples/{{ name }}" download hx-boost="false">{{ name }}</a>{{ ', ' if not loop.last }}{% endfor %}
+    </span>
+    {% endif %}
+</div>
+{% endif %}

@@ -5,6 +5,9 @@
 
 when:
   - event: push
+  # A tag also ships the public demo (ocb.projects.xram.net): the gates
+  # below run on it like any push, then build-and-push and deploy-demo.
+  - event: tag
 
 labels:
   host: xdocker01
@@ -80,7 +83,8 @@ steps:
     volumes:
       - /opt/cache/pip:/cache/pip
     when:
-      branch: main
+      - event: push
+        branch: main
     depends_on:
       - test-and-lint
 
@@ -133,9 +137,65 @@ steps:
       - /var/run/docker.sock:/var/run/docker.sock
       - /opt/projects:/opt/projects
     when:
-      branch: main
+      - event: push
+        branch: main
     depends_on:
       - sbom
       - close-package-determinism
       - typecheck
       - build-wheel
+
+  # ---- The public demo, on tags only -------------------------------------
+  # Dev above builds in place on xdocker01; the demo runs on droplet02, which
+  # pulls a pinned image from the Gitea registry instead.
+  - name: build-and-push
+    image: docker:cli
+    environment:
+      GITEA_TOKEN:
+        from_secret: gitea_token
+    commands:
+      - echo "$GITEA_TOKEN" | docker login -u ${CI_REPO_OWNER} --password-stdin git.dev.xram.net
+      - docker build --pull -f docker/Dockerfile -t git.dev.xram.net/${CI_REPO}:${CI_COMMIT_SHA:0:7} .
+      - docker push git.dev.xram.net/${CI_REPO}:${CI_COMMIT_SHA:0:7}
+      - docker image prune -f || true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    when:
+      - event: tag
+    depends_on:
+      - test-and-lint
+      - close-package-determinism
+      - typecheck
+      - build-wheel
+
+  # deploy/demo/ holds the compose file, config and the hourly-reset
+  # entrypoint.  The seed is the 2025-01 samples; the 2025-12 month and the
+  # OpenAI file are what visitors download from the banner and import.
+  - name: deploy-demo
+    image: alpine:3.23  # pinned: never float :latest on a prod path
+    environment:
+      DROPLET_SSH_KEY:
+        from_secret: droplet02_ssh_key
+      DROPLET_HOSTINFO:
+        from_secret: droplet02_hostinfo
+    commands:
+      - apk add --no-cache openssh-client rsync
+      - 'export DROPLET_IP=$(printf "%s" "$DROPLET_HOSTINFO" | tr -d "\r\n" | cut -d"|" -f1)'
+      - 'export DROPLET_HOST=$(printf "%s" "$DROPLET_HOSTINFO" | tr -d "\r\n" | cut -d"|" -f2)'
+      - export OCB_TAG=$(printf "%s" "$CI_COMMIT_SHA" | cut -c1-7)
+      - mkdir -p ~/.ssh
+      - echo "$DROPLET_SSH_KEY" > ~/.ssh/id_ed25519
+      - chmod 600 ~/.ssh/id_ed25519
+      - ssh-keyscan -H "$DROPLET_HOST" "$DROPLET_IP" >> ~/.ssh/known_hosts 2>/dev/null
+      - mkdir -p /tmp/demo/seed /tmp/demo/samples
+      - cp deploy/demo/compose.yml deploy/demo/config.yaml deploy/demo/entrypoint.sh /tmp/demo/
+      - cp sample_data/inputs/*_2025-01.csv /tmp/demo/seed/
+      - cp sample_data/inputs/*_2025-12.csv sample_data/inputs/openai-tokens_2026-01.csv /tmp/demo/samples/
+      - chmod -R a+rX /tmp/demo
+      - ssh -n -o StrictHostKeyChecking=accept-new deploy@"$DROPLET_HOST" "mkdir -p /opt/projects/openchargeback-demo"
+      - rsync -a --delete /tmp/demo/ deploy@"$DROPLET_HOST":/opt/projects/openchargeback-demo/
+      - ssh -o StrictHostKeyChecking=accept-new deploy@"$DROPLET_HOST" "OCB_TAG=$OCB_TAG sh -s" < deploy/demo/deploy.sh
+    when:
+      - event: tag
+    depends_on:
+      - build-and-push

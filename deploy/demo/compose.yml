@@ -1,0 +1,55 @@
+# OpenChargeback public demo on droplet02: https://ocb.projects.xram.net
+#
+# One container, no volume.  entrypoint.sh seeds a tmpfs, serves, and wipes
+# it on the hour, so there's no state to keep, back up or migrate.  The
+# droplet's Caddy terminates TLS and proxies to 127.0.0.1:3018.
+#
+# deploy.sh puts this file, config.yaml, entrypoint.sh, seed/ and samples/
+# side by side in /opt/projects/openchargeback-demo and runs it with OCB_TAG
+# set to the image's short sha.
+
+# Its own project name: compose treats files that share one as the same
+# project, and would replace the other's containers.
+name: openchargeback-demo
+
+services:
+  app:
+    image: git.dev.xram.net/atmarx/openchargeback:${OCB_TAG:?set by deploy.sh}
+    container_name: openchargeback-demo
+    restart: unless-stopped
+    entrypoint: ["/demo/entrypoint.sh"]
+    environment:
+      CONFIG_PATH: /demo/config.yaml
+      HOME: /app/instance
+      XDG_CACHE_HOME: /app/instance/.cache
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./config.yaml:/demo/config.yaml:ro
+      - ./entrypoint.sh:/demo/entrypoint.sh:ro
+      - ./seed:/demo/seed:ro
+      - ./samples:/demo/samples:ro
+    # Strangers drive this one: nobody, a read-only root, no capabilities,
+    # and only the tmpfs to write to.
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /app/instance:size=256m,mode=1777
+      # also holds the seeded instance that each reset restores
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 128
+    ports:
+      - "127.0.0.1:3018:3000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

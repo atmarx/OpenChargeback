@@ -648,10 +648,35 @@ tr:hover {
     margin-bottom: 30px;
 }
 
+/* Public demo banner (config: demo) */
+.demo-banner {
+    background: var(--warning);
+    color: #1a1a1a;
+    padding: 10px 20px;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.demo-banner code {
+    background: rgba(255, 255, 255, 0.55);
+    padding: 1px 5px;
+    border-radius: 3px;
+}
+
+.demo-banner a {
+    color: inherit;
+    font-weight: 600;
+}
+
+.demo-samples {
+    display: block;
+}
+
 /* Flash Messages */
 .flash-messages {
     position: fixed;
-    top: 20px;
+    /* Below the shared site bar, when a host injects one. */
+    top: calc(var(--xram-bar-height, 0px) + 20px);
     left: 50%;
     transform: translateX(-50%);
     z-index: 1000;
