@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from openchargeback import audit
 from openchargeback.config import Config
 from openchargeback.db import Database
-from openchargeback.web.auth import authenticate_user
+from openchargeback.web.auth import authenticate_user, end_session, start_session
 from openchargeback.web.deps import (
     add_flash_message,
     get_config,
@@ -36,19 +36,13 @@ async def login_page(
     config: Config = Depends(get_config),
 ) -> Response:
     """Render the login page."""
-    # If already logged in as a still-valid user, go to the dashboard.  But if
-    # the session points at a user that no longer exists (deleted, or removed
-    # from config.yaml), clear the stale session and show the form — otherwise
-    # this page and the 401 handler bounce each other forever (ERR_TOO_MANY_
-    # REDIRECTS) after a routine user deletion.
-    if request.session.get("user_id"):
-        if get_current_user_optional(request) is not None:
-            return RedirectResponse(url="/", status_code=302)
-        audit.log_session_invalidated(
-            user_id=str(request.session.get("user_id")),
-            source_ip=_source_ip(request),
-        )
-        request.session.clear()
+    # If already logged in as a still-valid user, go to the dashboard.  A
+    # session that no longer counts (user deleted, logged out, password
+    # changed) is logged and cleared by get_current_user_optional, so the form
+    # shows instead of this page and the 401 handler bouncing each other
+    # forever (ERR_TOO_MANY_REDIRECTS).
+    if get_current_user_optional(request) is not None:
+        return RedirectResponse(url="/", status_code=302)
 
     templates = get_templates(request)
     flash_messages = get_flash_messages(request)
@@ -127,8 +121,8 @@ async def login_submit(
         source_ip=_source_ip(request),
     )
 
-    # Set session
-    request.session["user_id"] = user.id
+    # Bind the session to this login (see auth.start_session)
+    start_session(request.session, user, config, db)
 
     # Check if password meets current complexity requirements (DB users only)
     # We can validate the entered password since we have it in plaintext here
@@ -148,10 +142,14 @@ async def login_submit(
 
 
 @router.post("/logout")
-async def logout(request: Request) -> RedirectResponse:
-    """Log out the current user."""
+async def logout(
+    request: Request,
+    config: Config = Depends(get_config),
+    db: Database = Depends(get_db),
+) -> RedirectResponse:
+    """Log out the current user, and revoke this session so a copy of it dies too."""
     user = get_current_user_optional(request)
     if user is not None:
         audit.log_logout(username=user.username, source_ip=_source_ip(request))
-    request.session.clear()
+    end_session(request.session, config, db)
     return RedirectResponse(url="/login", status_code=302)

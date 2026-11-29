@@ -130,8 +130,10 @@ backlog item.  Do not build compliance reporting on them:
 - **Session expiry.**  An expired session cookie is rejected by the session
   middleware before the application sees the request, so there is no moment at
   which OCB could observe it.  `auth.session_invalidated` is a different event
-  — a still-valid session whose user has since been deleted.  True session
-  expiry has to come from the proxy or SSO layer.
+  — a validly signed session OCB refused, with a `reason`:
+  `user_no_longer_exists`, `logged_out`, `password_changed`, or
+  `unbound_session`.  True session expiry has to come from the proxy or SSO
+  layer.
 - **A separate "import started" / "charges flagged" event.**  Flag counts ride
   on `import.completed` instead.
 

@@ -76,6 +76,19 @@ When requirements are tightened, existing users are prompted to update their pas
 4. Cookie signature is validated on each request — tampered cookies are rejected
 5. Session expires after `session_lifetime_hours`
 
+Each login binds the session to two things, so it can be taken back even
+though nothing about it is stored server-side:
+
+- **A per-login id.**  Logout records it as revoked (`revoked_sessions`
+  table), so a copy of the cookie stops working too.  Only that login ends:
+  logging out in one browser leaves the account's other sessions alone.
+- **A fingerprint of the password hash.**  Any change to the hash — a
+  self-service change, an admin reset, or an edited `config.yaml` re-synced at
+  startup — ends every session on the account.
+
+A refused session is logged as `auth.session_invalidated` with its reason, and
+cleared rather than re-signed.
+
 ### Configuration
 
 ```yaml

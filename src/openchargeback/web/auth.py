@@ -1,6 +1,12 @@
 """Authentication utilities for the web interface."""
 
+import hashlib
+import hmac
+import secrets
+from collections.abc import MutableMapping
+from datetime import datetime, timedelta
 from functools import lru_cache
+from typing import Any
 
 import bcrypt as bcrypt_lib
 from pydantic import BaseModel
@@ -182,3 +188,98 @@ def get_user_by_id(
         return None
 
     return _user_from_config(user_id, user_config)
+
+
+# --- Sessions -------------------------------------------------------------
+#
+# A session is a signed cookie: nothing about it is kept on the server, so on
+# its own it cannot be taken back.  Two things are added to it at login so it
+# can be:
+#
+#   sid -- a random id for this one login.  Logout records it as revoked, so
+#          a copy of the cookie stops working without logging out every other
+#          browser on the account (which matters for a shared demo login).
+#   pw  -- a fingerprint of the user's password hash at login.  Any change to
+#          that hash -- self-service change, admin reset, a config.yaml edit
+#          re-synced at boot -- ends every session the account has.
+#
+# A session missing either is from before this existed and is not honoured.
+
+
+def password_fingerprint(password_hash: str) -> str:
+    """A short, one-way tag for a password hash, safe to put in a cookie."""
+    return hashlib.sha256(password_hash.encode("utf-8")).hexdigest()[:16]
+
+
+def _current_password_hash(username: str, config: Config, db: Database | None) -> str | None:
+    """The hash get_user_by_id would resolve this user from: DB first, then config."""
+    if db is not None:
+        db_user = db.get_user_by_username(username)
+        if db_user is not None:
+            return db_user.password_hash
+    user_config = config.web.users.get(username)
+    return user_config.password_hash if user_config is not None else None
+
+
+def start_session(
+    session: MutableMapping[str, Any], user: User, config: Config, db: Database | None
+) -> None:
+    """Bind the session to this login: who, which login, and which password."""
+    password_hash = _current_password_hash(user.id, config, db) or ""
+    session["user_id"] = user.id
+    session["sid"] = secrets.token_urlsafe(16)
+    session["pw"] = password_fingerprint(password_hash)
+
+
+def check_session(
+    session: MutableMapping[str, Any], config: Config, db: Database | None
+) -> tuple[User | None, str | None]:
+    """The session's user, or why it no longer counts.
+
+    Returns ``(user, None)`` for a good session, ``(None, None)`` for no
+    session at all, and ``(None, reason)`` for one that names a user but is
+    refused.  The reasons are the ones audit.log_session_invalidated documents.
+    """
+    user_id = session.get("user_id")
+    if not user_id:
+        return None, None
+    sid = session.get("sid")
+    fingerprint = session.get("pw")
+    if not (sid and fingerprint):
+        return None, "unbound_session"
+
+    password_hash = _current_password_hash(user_id, config, db)
+    if password_hash is None:
+        return None, "user_no_longer_exists"
+    if db is not None and db.is_session_revoked(str(sid)):
+        return None, "logged_out"
+    if not hmac.compare_digest(password_fingerprint(password_hash), str(fingerprint)):
+        return None, "password_changed"
+
+    user = get_user_by_id(user_id, config, db)
+    if user is None:
+        return None, "user_no_longer_exists"
+    return user, None
+
+
+def user_from_session(
+    session: MutableMapping[str, Any], config: Config, db: Database | None
+) -> User | None:
+    """The session's user, or None if the session is absent, revoked or stale."""
+    return check_session(session, config, db)[0]
+
+
+def end_session(session: MutableMapping[str, Any], config: Config, db: Database | None) -> None:
+    """Revoke this login's id and empty the session.
+
+    The revocation is kept for one full session lifetime.  That is long
+    enough: a rejected session is cleared rather than re-signed (see
+    deps.get_current_user_optional), so no copy of this cookie can be signed
+    later than now, and Starlette refuses any signature older than the
+    lifetime.
+    """
+    sid = session.get("sid")
+    if sid and db is not None:
+        lifetime = timedelta(hours=config.web.session_lifetime_hours)
+        db.revoke_session(str(sid), datetime.now() + lifetime + timedelta(minutes=5))
+    session.clear()

@@ -280,6 +280,18 @@ users = Table(
 
 Index("idx_users_email", users.c.email)
 
+# Sessions ended by logout.  A session is a signed cookie with nothing kept on
+# the server, so without this a copy of the cookie stays valid for the whole
+# session lifetime after its owner logs out.  Each login mints a session id;
+# logout records it here until the cookie would have expired anyway.  A new
+# table, not a new column, so create_all adds it with no migration.
+revoked_sessions = Table(
+    "revoked_sessions",
+    metadata,
+    Column("sid", String(64), primary_key=True),
+    Column("expires_at", DateTime, nullable=False),
+)
+
 # Review action logs for audit trail
 review_logs = Table(
     "review_logs",

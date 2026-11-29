@@ -455,12 +455,17 @@ def log_session_invalidated(
     reason: str = "user_no_longer_exists",
     source_ip: str | None = None,
 ) -> None:
-    """Log a session discarded because it no longer resolves to a user.
+    """Log a validly signed session that OCB refused, and why.
 
     This is not session *expiry* -- an expired cookie is rejected by the session
     middleware without the application ever seeing it, so there is nothing to
-    emit.  This fires when a live session names a user who has since been
-    deleted or removed from config.yaml.
+    emit.  This fires when a cookie with a good signature is presented after
+    the session it carries stopped counting.  ``reason`` is one of:
+
+    - ``user_no_longer_exists`` -- deleted, or removed from config.yaml
+    - ``logged_out`` -- that login was ended; someone presented a copy
+    - ``password_changed`` -- the account's password changed since login
+    - ``unbound_session`` -- issued before sessions were bound to a login
     """
     _emit(
         "auth",

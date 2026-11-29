@@ -19,6 +19,7 @@ from .tables import (
     imports,
     journal_exports,
     review_logs,
+    revoked_sessions,
     sources,
     statements,
     users,
@@ -1759,6 +1760,27 @@ class Database:
                 .values(password_hash=password_hash, updated_at=datetime.now())
             )
             return result.rowcount > 0
+
+    def revoke_session(self, sid: str, expires_at: datetime) -> None:
+        """Record a logged-out session id until its cookie would have expired.
+
+        Also prunes ids whose cookies have expired on their own, so the table
+        only ever holds sessions that could still be replayed.
+        """
+        with self.engine.begin() as conn:
+            conn.execute(delete(revoked_sessions).where(revoked_sessions.c.expires_at < datetime.now()))
+            conn.execute(
+                delete(revoked_sessions).where(revoked_sessions.c.sid == sid)
+            )
+            conn.execute(revoked_sessions.insert().values(sid=sid, expires_at=expires_at))
+
+    def is_session_revoked(self, sid: str) -> bool:
+        """True if this session id was ended by a logout."""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(revoked_sessions.c.sid).where(revoked_sessions.c.sid == sid)
+            ).fetchone()
+        return row is not None
 
     def delete_user(self, user_id: int) -> bool:
         """Delete a user.

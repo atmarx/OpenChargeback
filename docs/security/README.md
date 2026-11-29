@@ -48,7 +48,7 @@ This section documents OpenChargeback's security model for auditors, security te
 | Threat | Mitigation |
 |--------|------------|
 | Credential theft | bcrypt hashing, session timeout |
-| Session hijacking | Secure cookies, HTTPS |
+| Session hijacking | Secure cookies, HTTPS, sessions revoked at logout and on password change |
 | SQL injection | Parameterized queries (SQLAlchemy) |
 | XSS | Template escaping (Jinja2) |
 | CSRF | Session-based auth, SameSite cookies |

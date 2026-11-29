@@ -178,7 +178,7 @@ verified against the code by `tests/test_audit_events.py`.
 | `auth.login` | Successful login (carries `method`, `source_ip`) |
 | `auth.login_failed` | Failed login attempt |
 | `auth.logout` | Explicit logout |
-| `auth.session_invalidated` | Session discarded — its user no longer exists |
+| `auth.session_invalidated` | Validly signed session refused — user deleted, logged out, or password changed (`reason`) |
 | `auth.password_change_failed` | Self-service password change rejected |
 | `settings.changed` | Runtime settings modified |
 | `settings.data_reset` | Dev-mode destructive data reset |
@@ -198,8 +198,12 @@ which any client can set.
 There is **no session-expiry event.**  An expired session cookie is rejected by
 the session middleware before the application is involved, so there is nothing
 for OCB to observe or emit.  `auth.session_invalidated` is a different thing: a
-still-valid session naming a user who has since been deleted.  If you need
-true session-expiry accounting, it has to come from the proxy or SSO layer.
+cookie with a good signature whose session OCB no longer honours.  Its
+`reason` says which: `user_no_longer_exists`, `logged_out`,
+`password_changed`, or `unbound_session` (issued before sessions were bound
+to a login).  **`logged_out` means someone presented a copy of a cookie after
+its owner logged out** — worth an alert.  If you need true session-expiry
+accounting, it has to come from the proxy or SSO layer.
 
 ## Splunk Integration
 

@@ -6,9 +6,10 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request, status
 from starlette.templating import Jinja2Templates
 
+from openchargeback import audit
 from openchargeback.config import Config
 from openchargeback.db import Database
-from openchargeback.web.auth import User, get_user_by_id
+from openchargeback.web.auth import User, check_session
 
 
 def get_config(request: Request) -> Config:
@@ -37,21 +38,33 @@ def get_db(config: Config = Depends(get_config)) -> Generator[Database, None, No
 def get_current_user_optional(request: Request) -> User | None:
     """Get the current user from session, or None if not authenticated.
 
-    Checks database first for user lookup, then falls back to config.yaml.
+    A session that names a user but no longer counts -- logged out, password
+    changed, user deleted, or from before sessions were bound -- is logged
+    (auth.session_invalidated, with the reason) and cleared, not just ignored.
+    Clearing matters: Starlette re-signs a non-empty session on every
+    response, so leaving it would keep refreshing a dead cookie's timestamp
+    and let it outlive its revocation.
     """
     config: Config = request.app.state.config
-    user_id = request.session.get("user_id")
-
-    if not user_id:
+    if not request.session.get("user_id"):
         return None
 
     # Create a temporary DB connection for user lookup
     db = Database(config.database.path)
     db.initialize()
     try:
-        return get_user_by_id(user_id, config, db)
+        user, refused_because = check_session(request.session, config, db)
     finally:
         db.close()
+
+    if refused_because is not None:
+        audit.log_session_invalidated(
+            user_id=str(request.session.get("user_id")),
+            reason=refused_because,
+            source_ip=request.client.host if request.client else None,
+        )
+        request.session.clear()
+    return user
 
 
 def get_current_user(request: Request) -> User:
