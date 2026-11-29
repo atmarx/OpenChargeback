@@ -1,6 +1,7 @@
 """Authentication routes for login/logout."""
 
 from fastapi import APIRouter, Depends, Form, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from openchargeback import audit
@@ -92,8 +93,10 @@ async def login_submit(
             },
         )
 
-    # Authenticate user (checks DB first, then config)
-    user = authenticate_user(username, password, config, db)
+    # Authenticate user (recovery config, then DB, then config).  bcrypt
+    # costs ~0.3 s a try: run on the event loop, a flood of bad logins
+    # stalled every page for everyone, with no login needed.
+    user = await run_in_threadpool(authenticate_user, username, password, config, db)
 
     if user is None:
         audit.log_login_failed(username=username, source_ip=_source_ip(request))

@@ -33,6 +33,7 @@ reason: WeasyPrint can't run in the slim test image.
 import csv
 import hashlib
 import io
+import re
 import shutil
 import tempfile
 import zipfile
@@ -53,10 +54,23 @@ from .journal_template import export_journal_with_template
 _FALLBACK_DATE_TIME = (2020, 1, 1, 0, 0, 0)
 
 
+_BILLING_PERIOD = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def is_billing_period(value: str | None) -> bool:
+    """Whether value is a YYYY-MM billing period, and nothing else."""
+    return bool(value) and _BILLING_PERIOD.fullmatch(str(value)) is not None
+
+
 def _safe_name(name: str) -> str:
-    """Reduce an arbitrary filename to a safe basename for archiving."""
+    """Reduce an arbitrary filename to a safe basename for archiving.
+
+    ``Path("..").name`` is ``".."``, so a basename alone isn't safe: a source
+    or period of ``..`` climbed out of the archive.  The dot names and the
+    empty name all become ``unnamed``.
+    """
     base = Path(name).name
-    return base or "unnamed"
+    return "unnamed" if base in ("", ".", "..") else base
 
 
 def archive_input_file(
@@ -100,10 +114,22 @@ def archive_input_path(
 
 
 def _archive_dest(period: str, source: str, filename: str, config: Config) -> Path:
-    """Resolve (and create) the archive destination for one input file."""
-    dest_dir = config.output.archive_dir / _safe_name(period) / _safe_name(source)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    return dest_dir / _safe_name(filename)
+    """Resolve (and create) the archive destination for one input file.
+
+    Three guards, because these names come from an upload form: the period
+    must be YYYY-MM, every component is reduced to a basename that can't be a
+    dot name, and the resolved path must still sit under archive_dir.  Before
+    them, ``source=..&period=..`` wrote outside the archive, within reach of
+    the GL template that an unsandboxed Jinja environment renders.
+    """
+    if not is_billing_period(period):
+        raise ValueError(f"Not archiving an input for period {period!r}: expected YYYY-MM")
+    root = config.output.archive_dir.resolve()
+    dest = (root / period / _safe_name(source) / _safe_name(filename)).resolve()
+    if not dest.is_relative_to(root):
+        raise ValueError(f"Refusing to archive outside {root}: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return dest
 
 
 def _parse_dt(value: str | None) -> tuple[int, int, int, int, int, int]:

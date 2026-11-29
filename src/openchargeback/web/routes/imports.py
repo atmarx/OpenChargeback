@@ -111,7 +111,7 @@ async def upload_files(
     import traceback
 
     from openchargeback.ingest.focus import ingest_focus_file
-    from openchargeback.output.close_package import archive_input_path
+    from openchargeback.output.close_package import archive_input_path, is_billing_period
 
     try:
         config = request.app.state.config
@@ -160,6 +160,17 @@ async def upload_files(
                     "filename": file.filename,
                     "success": False,
                     "error": "No billing period specified",
+                })
+                continue
+
+            # Checked before ingest: the period names the archive directory,
+            # and a bad one found only at archive time would leave rows in the
+            # database with no input behind them.
+            if not is_billing_period(file_period):
+                results.append({
+                    "filename": file.filename,
+                    "success": False,
+                    "error": f"Billing period must be YYYY-MM, not {file_period!r}",
                 })
                 continue
 

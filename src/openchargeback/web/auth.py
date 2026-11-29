@@ -1,5 +1,7 @@
 """Authentication utilities for the web interface."""
 
+from functools import lru_cache
+
 import bcrypt as bcrypt_lib
 from pydantic import BaseModel
 
@@ -43,6 +45,17 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         )
     except Exception:
         return False
+
+
+@lru_cache(maxsize=1)
+def _timing_equalizer_hash() -> str:
+    """A real bcrypt hash at the default cost, to check against when no user matched.
+
+    Without it, a wrong password for a real user cost one bcrypt (~0.3 s) and
+    one for a made-up name cost nothing, so response time said which usernames
+    exist.  Made once, on first use, at the same cost as hash_password.
+    """
+    return bcrypt_lib.hashpw(b"no such user", bcrypt_lib.gensalt()).decode("utf-8")
 
 
 def hash_password(plain_password: str) -> str:
@@ -100,12 +113,19 @@ def authenticate_user(
 
     Returns:
         User object if authentication succeeds, None otherwise.
+
+    Blocking: bcrypt takes ~0.3 s per check.  Call it from a worker thread
+    (``run_in_threadpool``) in an async route, never on the event loop, or
+    every failed login stalls the whole app for everyone.
     """
     users = config.web.users
+    # Whether any real bcrypt check ran; if none did, one runs anyway (below).
+    checked = False
 
     # 1. Check recovery users first (bypass DB for lockout recovery)
     user_config = users.get(username)
     if user_config is not None and user_config.recovery:
+        checked = True
         if verify_password(password, user_config.password_hash):
             return _user_from_config(username, user_config)
         # Recovery user with wrong password - still try DB in case they changed it
@@ -114,6 +134,7 @@ def authenticate_user(
     if db is not None:
         db_user = db.get_user_by_username(username)
         if db_user is not None:
+            checked = True
             if verify_password(password, db_user.password_hash):
                 return _user_from_db(db_user)
             else:
@@ -122,9 +143,13 @@ def authenticate_user(
 
     # 3. Fall back to config.yaml (non-recovery users for bootstrap)
     if user_config is not None and not user_config.recovery:
+        checked = True
         if verify_password(password, user_config.password_hash):
             return _user_from_config(username, user_config)
 
+    if not checked:
+        # An unknown username costs what a wrong password costs.
+        verify_password(password, _timing_equalizer_hash())
     return None
 
 

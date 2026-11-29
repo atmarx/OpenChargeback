@@ -1,6 +1,7 @@
 """User management routes for admin users."""
 
 from fastapi import APIRouter, Depends, Form, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from openchargeback import audit
@@ -126,7 +127,7 @@ async def create_user(
         db.create_user(
             username=username.strip(),
             email=email.strip(),
-            password_hash=hash_password(password),
+            password_hash=await run_in_threadpool(hash_password, password),
             role=role,
             display_name=display_name.strip() or None,
             is_config_user=False,
@@ -255,7 +256,7 @@ async def reset_user_password(
         add_flash_message(request, "error", error_msg)
         return RedirectResponse(url=f"/settings/users/{user_id}/edit", status_code=303)
 
-    db.update_user_password(user_id, hash_password(password))
+    db.update_user_password(user_id, await run_in_threadpool(hash_password, password))
     audit.log_user_password_reset(
         username=edit_user.username,
         user=user.display_name,
@@ -360,7 +361,9 @@ async def change_password(
 
     # Verify current password
     db_user = db.get_user_by_id(user.db_id)
-    if not db_user or not verify_password(current_password, db_user.password_hash):
+    if not db_user or not await run_in_threadpool(
+        verify_password, current_password, db_user.password_hash
+    ):
         audit.log_password_change_failed(user.username, reason="wrong_current_password")
         add_flash_message(request, "error", "Current password is incorrect.")
         return RedirectResponse(url="/settings/users/change-password", status_code=303)
@@ -377,7 +380,7 @@ async def change_password(
         add_flash_message(request, "error", error_msg)
         return RedirectResponse(url="/settings/users/change-password", status_code=303)
 
-    db.update_user_password(user.db_id, hash_password(new_password))
+    db.update_user_password(user.db_id, await run_in_threadpool(hash_password, new_password))
     audit.log_user_password_changed(username=user.username)
     add_flash_message(request, "success", "Password changed successfully.")
     return RedirectResponse(url="/", status_code=303)
