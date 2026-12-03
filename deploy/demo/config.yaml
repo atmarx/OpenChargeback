@@ -63,9 +63,18 @@ demo:
   # projects.xram.net's Caddy injects the shared site bar from here.
   script_src: ["https://xram.net"]
 
+# Patterns, so a visitor sees the review queue work.  The fund/org shapes are
+# the samples' own (agency grant, internal grant, and Banner, the same shape as
+# journal.fund_org_regex below), so only ENGR-STARTUP falls outside them; the
+# GPU nodes are the other reason.  20 rows of the seed and samples flag, none
+# of the OpenAI month.
 review:
-  flag_patterns: []
-  fund_org_patterns: []
+  flag_patterns:
+  - gpu
+  fund_org_patterns:
+  - ^[A-Z]+-[A-Z0-9]+-[0-9]{4}$
+  - ^[A-Z]+-[0-9]{4}-[0-9]{3}$
+  - ^[0-9]{6}-[0-9]{5}$
 
 imports:
   # The same sources as config.example.yaml, which the samples were made for.
