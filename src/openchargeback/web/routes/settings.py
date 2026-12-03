@@ -103,51 +103,45 @@ async def update_review_patterns(
         )
         return RedirectResponse(url="/settings", status_code=303)
 
-    if config_path and config_path.exists():
-        # Load existing config
-        with open(config_path) as f:
-            raw_config = yaml.safe_load(f) or {}
+    # Why the patterns couldn't be saved, if they couldn't.  A config mounted
+    # read-only (the public demo's is) must not turn Save into a bare 500.
+    not_saved: str | None = None
+    if not (config_path and config_path.exists()):
+        not_saved = "config file not found"
+    else:
+        try:
+            with open(config_path) as f:
+                raw_config = yaml.safe_load(f) or {}
+            raw_config.setdefault("review", {})
+            raw_config["review"]["flag_patterns"] = flag_list
+            raw_config["review"]["fund_org_patterns"] = fund_org_list
+            with open(config_path, "w") as f:
+                yaml.dump(raw_config, f, default_flow_style=False, sort_keys=False)
+        except OSError:
+            not_saved = "config file is read-only"
 
-        # Update review section
-        if "review" not in raw_config:
-            raw_config["review"] = {}
-        raw_config["review"]["flag_patterns"] = flag_list
-        raw_config["review"]["fund_org_patterns"] = fund_org_list
+    # Applied in memory either way; only persistence can fail.
+    config.review.flag_patterns = flag_list
+    config.review.fund_org_patterns = fund_org_list
 
-        # Save config
-        with open(config_path, "w") as f:
-            yaml.dump(raw_config, f, default_flow_style=False, sort_keys=False)
-
-        # Update in-memory config
-        config.review.flag_patterns = flag_list
-        config.review.fund_org_patterns = fund_org_list
-
+    counts = f"{len(flag_list)} flag pattern(s), {len(fund_org_list)} fund/org pattern(s)"
+    if not_saved is None:
         audit.log_settings_changed(
             setting="review_patterns",
-            detail=(
-                f"{len(flag_list)} flag pattern(s), "
-                f"{len(fund_org_list)} fund/org pattern(s); persisted to config"
-            ),
+            detail=f"{counts}; persisted to config",
             user=user.username,
         )
         add_flash_message(request, "success", "Review patterns updated successfully.")
     else:
+        audit.log_settings_changed(
+            setting="review_patterns",
+            detail=f"{counts}; session only, {not_saved}",
+            user=user.username,
+        )
         add_flash_message(
             request,
             "warning",
-            "Config file not found. Patterns applied to current session only.",
-        )
-        # Still update in-memory config
-        config.review.flag_patterns = flag_list
-        config.review.fund_org_patterns = fund_org_list
-
-        audit.log_settings_changed(
-            setting="review_patterns",
-            detail=(
-                f"{len(flag_list)} flag pattern(s), "
-                f"{len(fund_org_list)} fund/org pattern(s); session only, config file not found"
-            ),
-            user=user.username,
+            f"Patterns applied until the app restarts, not saved: the {not_saved}.",
         )
 
     return RedirectResponse(url="/settings", status_code=303)

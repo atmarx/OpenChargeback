@@ -137,3 +137,60 @@ class TestSettingsWriteToTheLoadedConfig:
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config_path=loaded)))
 
         assert get_config_path(request) == loaded
+
+    def test_a_read_only_config_applies_the_patterns_instead_of_a_500(
+        self, tmp_path: Path, monkeypatch
+    ):
+        # The public demo mounts config.yaml read-only, and Save was a bare
+        # 500 there: open(path, "w") raised, and the patterns never applied,
+        # not even in memory.  chmod can't stand in for the mount -- CI runs
+        # as root -- so the write itself is what fails here.
+        import builtins
+        import errno
+
+        from openchargeback.web.app import create_app
+        from openchargeback.web.routes import settings as settings_routes
+        from tests.test_sessions import PASSWORD, _hash, _request
+
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(
+            "dev_mode: true\n"
+            f"database:\n  path: {tmp_path / 'billing.db'}\n"
+            f"imports:\n  temp_dir: {tmp_path / 'tmp'}\n"
+            'web:\n  secret_key: "' + "x" * 48 + '"\n'
+        )
+        app = create_app(cfg)
+        db = Database(app.state.config.database.path)
+        db.initialize()
+        db.create_user(
+            username="reva", email="reva@example.edu", password_hash=_hash(PASSWORD), role="admin"
+        )
+        db.close()
+
+        def read_only_open(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in "wax+"):
+                raise OSError(errno.EROFS, "Read-only file system", str(file))
+            return builtins.open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(settings_routes, "open", read_only_open, raising=False)
+        logged: list[dict] = []
+        monkeypatch.setattr(
+            "openchargeback.audit.log_settings_changed", lambda **kw: logged.append(kw)
+        )
+
+        _, cookie = _request(app, "POST", "/login", form={"username": "reva", "password": PASSWORD})
+        status, _ = _request(
+            app,
+            "POST",
+            "/settings/review-patterns",
+            cookie=cookie,
+            form={"flag_patterns": "gpu", "fund_org_patterns": "^[A-Z]+-[0-9]{4}$"},
+        )
+
+        assert status == 303
+        assert app.state.config.review.flag_patterns == ["gpu"]
+        assert app.state.config.review.fund_org_patterns == ["^[A-Z]+-[0-9]{4}$"]
+        assert "review" not in cfg.read_text()
+        assert [entry["detail"] for entry in logged] == [
+            "1 flag pattern(s), 1 fund/org pattern(s); session only, config file is read-only"
+        ]
