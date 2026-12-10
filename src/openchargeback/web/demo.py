@@ -6,7 +6,7 @@ when that happens, using the same arithmetic, and hands them FOCUS files to
 import.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -23,7 +23,7 @@ def minutes_until_reset(reset_minutes: int, now: datetime | None = None) -> int:
     With the default 60 that's the top of every hour.  Rounds up, so the
     banner says "1 minute" in the last minute rather than "0".
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     elapsed = now.hour * 3600 + now.minute * 60 + now.second
     period = reset_minutes * 60
     remaining = period - (elapsed % period)

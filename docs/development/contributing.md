@@ -6,7 +6,7 @@ Thank you for your interest in contributing to OpenChargeback!
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.12+
 - Git
 - System dependencies for WeasyPrint (see [Installation](../getting-started/installation.md))
 

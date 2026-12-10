@@ -4,7 +4,7 @@ This document describes the frameworks, libraries, and tools used in OpenChargeb
 
 ## Runtime Requirements
 
-- **Python 3.10+** - Core runtime
+- **Python 3.12+** - Core runtime
 - **SQLite** - Default database (no external server required)
 - **System libraries for WeasyPrint** - PDF generation requires Pango/Cairo
 

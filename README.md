@@ -79,7 +79,7 @@ Enterprise FinOps tools exist, but they're designed for organizations spending m
 ## Quick Start
 
 ```bash
-# Install (Python 3.10-3.13; statement PDFs need the Pango system library, see docs/getting-started/installation.md)
+# Install (Python 3.12-3.13; statement PDFs need the Pango system library, see docs/getting-started/installation.md)
 python -m venv .venv && source .venv/bin/activate
 pip install -e .
 

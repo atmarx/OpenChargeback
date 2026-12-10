@@ -7,7 +7,7 @@ name = "openchargeback"
 version = "0.4.1"
 description = "FOCUS-format billing data processor for research computing chargebacks"
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.12,<3.14"
 license = "MIT"
 authors = []
 keywords = ["billing", "finops", "focus", "chargeback", "research-computing"]
@@ -17,8 +17,6 @@ classifiers = [
     "Intended Audience :: System Administrators",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Office/Business :: Financial :: Accounting",
@@ -67,7 +65,7 @@ openchargeback = "openchargeback.cli:app"
 packages = ["src/openchargeback"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]

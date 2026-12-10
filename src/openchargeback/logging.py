@@ -4,7 +4,7 @@ import logging
 import logging.handlers
 import socket
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -22,7 +22,7 @@ def splunk_processor(
     Format: 2026-01-08T12:15:00Z INFO  message key=value key2=value2
     """
     # Get timestamp
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # Get level
     level = event_dict.pop("level", "INFO").upper()
@@ -57,7 +57,7 @@ def json_processor(
     event_dict: dict[str, Any],
 ) -> dict[str, Any]:
     """Format log entries as JSON."""
-    event_dict["timestamp"] = datetime.now(timezone.utc).isoformat()
+    event_dict["timestamp"] = datetime.now(UTC).isoformat()
     event_dict["level"] = event_dict.get("level", "info").upper()
     return event_dict
 

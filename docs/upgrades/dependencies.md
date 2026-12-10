@@ -116,16 +116,21 @@ The project pins Python versions to prevent untested interpreters from being use
 
 | File | Constraint | Purpose |
 |------|------------|---------|
-| `pyproject.toml` | `requires-python = ">=3.10,<3.14"` | Enforced by pip/build tools |
+| `pyproject.toml` | `requires-python = ">=3.12,<3.14"` | Enforced by pip/build tools |
+| `requirements.lock` | compiled under 3.12 | What the image ships; installs on 3.12 and 3.13 only |
 | `.python-version` | `3.13` | Used by pyenv for local development |
-| `tool.ruff.target-version` | `py310` | Lints for minimum version compatibility |
-| `tool.mypy.python_version` | `3.10` | Type checks for minimum version |
+| `tool.ruff.target-version` | `py312` | Lints for minimum version compatibility |
+| `tool.mypy.python_version` | `3.12` | Type checks for minimum version |
 
 ### How It Works
 
 - **`requires-python`**: pip refuses to install on unsupported Python versions
 - **`.python-version`**: pyenv automatically switches to Python 3.13 in this directory
-- **Linter/type checker targets**: Set to minimum version (3.10) to catch accidental use of newer syntax
+- **Linter/type checker targets**: Set to minimum version (3.12) to catch accidental use of newer syntax
+
+The floor is 3.12 because the lock says so: numpy 2.5 requires 3.12, and a
+`requires-python` that promises less than the lock can install is a promise CI
+can't keep.  The GitHub matrix runs exactly the versions this table allows.
 
 ### When a New Python Version Releases
 
@@ -142,7 +147,7 @@ When Python 3.14 is released:
 2. **If tests pass**, update constraints:
    ```toml
    # pyproject.toml
-   requires-python = ">=3.10,<3.15"
+   requires-python = ">=3.12,<3.15"
 
    # Add to classifiers
    "Programming Language :: Python :: 3.14",

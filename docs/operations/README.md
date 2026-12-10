@@ -59,7 +59,7 @@ The content below has been reorganized into focused documents. It remains here t
 
 ### Requirements
 
-- Python 3.10+
+- Python 3.12+
 - System dependencies for WeasyPrint (PDF generation):
   - On Debian/Ubuntu: `apt install libpango-1.0-0 libpangocairo-1.0-0`
   - On Arch: `pacman -S pango`

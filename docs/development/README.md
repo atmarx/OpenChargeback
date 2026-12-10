@@ -55,7 +55,7 @@ openchargeback/
 
 ## Tech Stack
 
-- **Python 3.10+**
+- **Python 3.12+**
 - **FastAPI** - Web framework
 - **SQLAlchemy Core** - Database (SQLite)
 - **Jinja2** - Templating
