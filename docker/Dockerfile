@@ -20,6 +20,25 @@ COPY src/ src/
 COPY README.md .
 RUN pip install --no-cache-dir --no-deps .
 
+# SBOM: inventory THIS environment, then prove it before it ships.
+# cyclonedx-py runs from its own venv and is pointed at /usr/local's
+# interpreter, so the tool never inventories itself.  The file lands in the
+# installed package's static dir (served at /static/sbom.json, linked from
+# Settings) and reaches the final stage with the site-packages copy below.
+# sbom_check fails the build unless the SBOM names openchargeback at the
+# installed version and lists exactly the lock's pins plus pip and Python.
+COPY docker/sbom-tools.lock /tmp/sbom/sbom-tools.lock
+COPY tools/sbom_check.py /tmp/sbom/sbom_check.py
+RUN python -m venv /opt/sbom \
+    && /opt/sbom/bin/pip install --no-cache-dir --require-hashes -r /tmp/sbom/sbom-tools.lock \
+    && STATIC="$(python -c 'import openchargeback, pathlib; print(pathlib.Path(openchargeback.__file__).parent / "web" / "static")')" \
+    && python /tmp/sbom/sbom_check.py stamp pyproject.toml /tmp/sbom/pyproject.toml \
+    && /opt/sbom/bin/cyclonedx-py environment /usr/local/bin/python3 \
+        --pyproject /tmp/sbom/pyproject.toml --mc-type application \
+        --add-python-runtime --output-reproducible \
+        -o "$STATIC/sbom.json" \
+    && python /tmp/sbom/sbom_check.py check "$STATIC/sbom.json" requirements.lock
+
 # Production image
 FROM python:3.12-slim
 

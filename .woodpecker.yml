@@ -76,20 +76,6 @@ steps:
     volumes:
       - /opt/cache/pip:/cache/pip
 
-  - name: sbom
-    image: python:3.12-slim
-    commands:
-      - pip install --cache-dir /cache/pip cyclonedx-bom
-      - pip install --cache-dir /cache/pip -e .
-      - cyclonedx-py environment --of json -o src/openchargeback/web/static/sbom.json
-    volumes:
-      - /opt/cache/pip:/cache/pip
-    when:
-      - event: push
-        branch: main
-    depends_on:
-      - test-and-lint
-
   - name: deploy
     image: docker:cli
     commands:
@@ -142,7 +128,7 @@ steps:
       - event: push
         branch: main
     depends_on:
-      - sbom
+      - test-and-lint
       - close-package-determinism
       - typecheck
       - build-wheel

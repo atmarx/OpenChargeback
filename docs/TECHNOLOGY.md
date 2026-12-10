@@ -96,15 +96,10 @@ This keeps the frontend simple and avoids JavaScript ecosystem complexity.
 
 ## SBOM (Software Bill of Materials)
 
-A machine-readable SBOM is available at [`sbom.json`](../sbom.json) in CycloneDX 1.6 format.
-
-To regenerate:
-
-```bash
-source .venv/bin/activate
-pip install cyclonedx-bom
-cyclonedx-py environment --output-format json -o sbom.json
-```
+Every container image carries a CycloneDX 1.6 SBOM of its own Python
+environment, generated during the image build and served at `/static/sbom.json`
+(linked from Settings).  The build fails if it disagrees with
+`requirements.lock`.  See [Supply Chain Security](security/supply-chain.md#software-bill-of-materials-sbom).
 
 ## Dependency Management
 

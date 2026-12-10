@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from openchargeback import __version__, audit, patterns
 from openchargeback.db import Database
 from openchargeback.patterns import PatternError, compile_pattern, pattern_problem
+from openchargeback.web.app import get_static_dir
 from openchargeback.web.auth import User
 from openchargeback.web.deps import (
     add_flash_message,
@@ -68,6 +69,9 @@ async def settings_page(
             "tag_mapping": config.tag_mapping,
             "config": config,
             "version": __version__,
+            # Only container builds carry one (docker/Dockerfile generates and
+            # checks it).  A source install has none, and says so.
+            "sbom_available": (get_static_dir() / "sbom.json").is_file(),
             "page_title": "Settings",
         },
     )

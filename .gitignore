@@ -64,3 +64,6 @@ graphify-out/
 
 # Fleet agent worktrees
 .worktrees/
+
+# Generated inside the image build (docker/Dockerfile); never commit one.
+src/openchargeback/web/static/sbom.json

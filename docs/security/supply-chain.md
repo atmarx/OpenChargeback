@@ -7,31 +7,47 @@ This document describes OpenChargeback's approach to software supply chain secur
 | Control | Implementation |
 |---------|----------------|
 | **Dependency Pinning** | `requirements.lock` with SHA256 hashes |
-| **SBOM** | CycloneDX 1.6 format (`sbom.json`) |
+| **SBOM** | CycloneDX 1.6, generated inside each image and checked against the lock |
 | **Vulnerability Scanning** | pip-audit, Dependabot/Renovate |
 | **Vendored Dependencies** | htmx.min.js served locally |
 
 ## Software Bill of Materials (SBOM)
 
-An SBOM is a machine-readable inventory of all software components. OpenChargeback provides an SBOM in [CycloneDX 1.6](https://cyclonedx.org/) format.
+An SBOM is a machine-readable inventory of software components.  OpenChargeback's is in [CycloneDX 1.6](https://cyclonedx.org/) format, and it describes the image it ships in.  It isn't a file someone remembers to regenerate.
 
-### Location
+### Where it comes from
 
-```
-sbom.json
-```
+`docker/Dockerfile` builds it in the builder stage, after the locked
+dependencies and the package are installed:
 
-### Regenerating the SBOM
+1. `cyclonedx-py` runs from its own venv (pinned with hashes in
+   `docker/sbom-tools.lock`) and inventories the image's `/usr/local` Python,
+   so the tool never lists itself.
+2. `tools/sbom_check.py` **fails the build** unless the SBOM names
+   `openchargeback` at the installed version and lists every pin in
+   `requirements.lock`, at exactly that version, plus pip and the Python
+   runtime, and nothing else.
 
-The SBOM should be regenerated whenever dependencies change:
+An image whose SBOM is wrong doesn't get built.  There's no committed
+`sbom.json` to drift.  One used to sit in the repo root, and by the time it was
+removed it described 0.3.1 with a WeasyPrint the lock had already replaced.
 
-```bash
-source .venv/bin/activate
-pip install cyclonedx-bom
-cyclonedx-py environment --output-format json -o sbom.json
-```
+### Where to get it
 
-This is included in the [version release process](../upgrades/versioning.md).
+| From | How |
+|------|-----|
+| A running instance | `GET /static/sbom.json` (also linked from **Settings**) |
+| An image | `docker run --rm --entrypoint python <image> -c 'import openchargeback, pathlib, sys; sys.stdout.buffer.write((pathlib.Path(openchargeback.__file__).parent / "web/static/sbom.json").read_bytes())'` |
+| GitHub | the `sbom` artifact on each CI run, extracted from an image built the same way |
+
+A source install (`pip install -e .`) has no SBOM, and Settings says so.
+
+### What it covers, and what it doesn't
+
+It covers every Python package in the image, plus the interpreter.  It does
+**not** cover the Debian packages from the `python:3.12-slim` base (Pango,
+HarfBuzz, and the other WeasyPrint system libraries).  To inventory those, scan
+the image itself, for example `syft <image>` or `docker sbom <image>`.
 
 ### Using the SBOM
 
@@ -171,6 +187,6 @@ The SBOM and dependency controls support compliance with:
 - **SOC 2** (Security controls)
 
 For audit purposes, provide:
-- `sbom.json` - Complete dependency inventory
+- `/static/sbom.json` from the instance under audit - its Python dependency inventory, checked against the lock at build time
 - `requirements.lock` - Pinned versions with hashes
 - CI logs showing vulnerability scans pass

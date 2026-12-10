@@ -71,28 +71,26 @@ jobs:
         with:
           extra_args: --only-verified
 
+  # The SBOM is generated inside the image build and checked there against
+  # requirements.lock (tools/sbom_check.py).  This job builds that image and
+  # publishes the SBOM it carries, so the artifact is the image's own.
   sbom:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
+      - name: Build the image (generates and checks its SBOM)
+        run: docker build -f docker/Dockerfile -t openchargeback:ci .
 
-      - name: Install dependencies
+      - name: Extract the SBOM the image serves
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.lock --require-hashes
-          pip install --no-deps .
-          pip install cyclonedx-bom
-
-      - name: Generate SBOM
-        run: cyclonedx-py environment --output-format json -o sbom-generated.json
+          docker run --rm --entrypoint python openchargeback:ci -c \
+            'import openchargeback, pathlib, sys; sys.stdout.buffer.write((pathlib.Path(openchargeback.__file__).parent / "web/static/sbom.json").read_bytes())' \
+            > sbom.json
+          python3 -c 'import json; d = json.load(open("sbom.json")); c = d["metadata"]["component"]; print(c["name"], c["version"], len(d["components"]), "components")'
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@v7
         with:
           name: sbom
-          path: sbom-generated.json
+          path: sbom.json

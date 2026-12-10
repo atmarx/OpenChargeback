@@ -269,7 +269,13 @@
                 </tr>
                 <tr>
                     <td class="text-muted">Software Bill of Materials</td>
-                    <td><a href="/static/sbom.json" target="_blank" class="font-mono">sbom.json</a> (CycloneDX)</td>
+                    <td>
+                        {% if sbom_available %}
+                        <a href="/static/sbom.json" target="_blank" class="font-mono">sbom.json</a> (CycloneDX, Python packages in this image)
+                        {% else %}
+                        <span class="text-muted">Not in this install.  Container images carry one, generated and checked at build time.</span>
+                        {% endif %}
+                    </td>
                 </tr>
             </tbody>
         </table>

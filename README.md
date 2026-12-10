@@ -152,7 +152,7 @@ Additional resources:
 - [Executive Summary](docs/EXECSUMMARY.md) — Overview for leadership and finance
 - [Technology Stack](docs/TECHNOLOGY.md) — Architecture and dependencies
 - [Tag Specification](docs/integrations/TAG-SPECIFICATION.md) — Required cloud resource tags
-- [SBOM](sbom.json) — Software Bill of Materials (CycloneDX 1.6)
+- [Supply Chain](docs/security/supply-chain.md) — SBOM (CycloneDX 1.6, generated inside every image and served at `/static/sbom.json`), pinned dependencies, scanning
 
 ## Development
 

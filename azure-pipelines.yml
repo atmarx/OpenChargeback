@@ -84,21 +84,19 @@ stages:
             displayName: 'Run pip-audit'
 
       - job: SBOM
-        displayName: 'Generate SBOM'
+        displayName: 'SBOM (from the image)'
         steps:
-          - task: UsePythonVersion@0
-            inputs:
-              versionSpec: '$(pythonVersion)'
-            displayName: 'Use Python $(pythonVersion)'
+          # The SBOM is generated inside the image build and checked there
+          # against requirements.lock (tools/sbom_check.py).  Publish the one
+          # the image carries, not an inventory of this agent's environment.
+          - script: docker build -f docker/Dockerfile -t openchargeback:ci .
+            displayName: 'Build image (generates and checks its SBOM)'
 
           - script: |
-              python -m pip install --upgrade pip
-              pip install -r requirements.lock --require-hashes
-              pip install cyclonedx-bom
-            displayName: 'Install dependencies'
-
-          - script: cyclonedx-py environment --output-format json -o $(Build.ArtifactStagingDirectory)/sbom.json
-            displayName: 'Generate SBOM'
+              docker run --rm --entrypoint python openchargeback:ci -c \
+                'import openchargeback, pathlib, sys; sys.stdout.buffer.write((pathlib.Path(openchargeback.__file__).parent / "web/static/sbom.json").read_bytes())' \
+                > $(Build.ArtifactStagingDirectory)/sbom.json
+            displayName: 'Extract the SBOM the image serves'
 
           - task: PublishBuildArtifacts@1
             inputs:
