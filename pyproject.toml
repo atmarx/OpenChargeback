@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openchargeback"
-version = "0.4.1"
+dynamic = ["version"]
 description = "FOCUS-format billing data processor for research computing chargebacks"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -54,6 +54,11 @@ dev = [
 
 [project.scripts]
 openchargeback = "openchargeback.cli:app"
+
+[tool.hatch.version]
+# One version string, in __init__.py.  app.py imports it, and the tag guard in
+# .woodpecker.yml refuses a release tag that disagrees with it.
+path = "src/openchargeback/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 # packages already ships every file under src/openchargeback, including

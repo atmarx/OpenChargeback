@@ -5,9 +5,11 @@
 
 when:
   - event: push
-  # A tag also ships the public demo (ocb.projects.xram.net): the gates
-  # below run on it like any push, then build-and-push and deploy-demo.
+  # A release tag also ships the public demo (ocb.projects.xram.net): the
+  # gates below run on it like any push, then release-guard, build-and-push
+  # and deploy-demo.  Only v* tags start a pipeline at all.
   - event: tag
+    ref: refs/tags/v*
 
 labels:
   host: xdocker01
@@ -146,6 +148,40 @@ steps:
       - build-wheel
 
   # ---- The public demo, on tags only -------------------------------------
+  # A tag is a claim: "this commit is version X, and it is on main."  Check
+  # both before anything is built.  Without this, any tag on any branch
+  # published that branch to the public demo, and a tag that disagreed with
+  # __version__ shipped an image that lied about what it was.  The tag text is
+  # validated before it's compared and never reaches a shell unquoted.
+  - name: release-guard
+    image: python:3.12-slim
+    commands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null
+      - |
+        set -eu
+        TAG="$CI_COMMIT_TAG"
+        if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          echo "RELEASE REFUSED: tag '$TAG' is not vMAJOR.MINOR.PATCH"; exit 1
+        fi
+        VERSION=$(python -c 'import re,pathlib; print(re.search(r"^__version__ = \"([^\"]+)\"", pathlib.Path("src/openchargeback/__init__.py").read_text(), re.M).group(1))')
+        if [ "$TAG" != "v$VERSION" ]; then
+          echo "RELEASE REFUSED: tag $TAG but __version__ is $VERSION.  Bump the version on main first."; exit 1
+        fi
+        git config --global --add safe.directory "$(pwd)"
+        [ -f .git/shallow ] && git fetch -q --unshallow origin || true
+        git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+        if ! git merge-base --is-ancestor "$CI_COMMIT_SHA" origin/main; then
+          echo "RELEASE REFUSED: $CI_COMMIT_SHA is not on main."; exit 1
+        fi
+        echo "release-guard: $TAG == __version__, and $CI_COMMIT_SHA is on main"
+    when:
+      - event: tag
+    depends_on:
+      - test-and-lint
+      - close-package-determinism
+      - typecheck
+      - build-wheel
+
   # Dev above builds in place on xdocker01; the demo runs on droplet02, which
   # pulls a pinned image from the Gitea registry instead.
   - name: build-and-push
@@ -163,10 +199,7 @@ steps:
     when:
       - event: tag
     depends_on:
-      - test-and-lint
-      - close-package-determinism
-      - typecheck
-      - build-wheel
+      - release-guard
 
   # deploy/demo/ holds the compose file, config and the hourly-reset
   # entrypoint.  The seed is the 2025-01 samples; the 2025-12 month and the

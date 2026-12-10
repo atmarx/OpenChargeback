@@ -14,7 +14,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from openchargeback import audit
+from openchargeback import __version__, audit
 from openchargeback.config import config_location, load_config
 from openchargeback.logging import configure_logging
 from openchargeback.web.uploads import (
@@ -326,7 +326,7 @@ def create_app(config_path: Path | None = None) -> FastAPI:
     app = FastAPI(
         title="OpenChargeback",
         description="Research Computing Chargeback System",
-        version="0.4.1",
+        version=__version__,
         docs_url=None,  # Disable Swagger UI in production
         redoc_url=None,  # Disable ReDoc in production
         openapi_url=None,  # Don't expose the full API schema anonymously

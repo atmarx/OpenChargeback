@@ -6,110 +6,60 @@ This project follows [Semantic Versioning](https://semver.org/) (SemVer):
 - **MINOR** (0.X.0): New features, backward-compatible
 - **PATCH** (0.0.X): Bug fixes, backward-compatible
 
-## Version Locations
+While the major version is 0, a MINOR bump may also carry breaking changes.
+The release notes say which ones.
 
-The version is defined in **three places** and must be updated together:
+## Version Location
 
-| File | Line | Format |
-|------|------|--------|
-| `pyproject.toml` | `version = "X.Y.Z"` | Package metadata |
-| `src/openchargeback/__init__.py` | `__version__ = "X.Y.Z"` | Runtime version |
-| `src/openchargeback/web/app.py` | `version="X.Y.Z"` | API/OpenAPI spec |
+The version lives in **one place**:
 
-## Incrementing the Version
-
-### 1. Update All Three Files
-
-```bash
-# Example: bumping from 0.2.0 to 0.3.0
-
-# pyproject.toml
-sed -i 's/version = "0.2.0"/version = "0.3.0"/' pyproject.toml
-
-# __init__.py
-sed -i 's/__version__ = "0.2.0"/__version__ = "0.3.0"/' src/openchargeback/__init__.py
-
-# app.py
-sed -i 's/version="0.2.0"/version="0.3.0"/' src/openchargeback/web/app.py
+```
+src/openchargeback/__init__.py    __version__ = "X.Y.Z"
 ```
 
-Or manually edit each file.
+Everything else reads it.  `pyproject.toml` declares the version `dynamic`, and
+hatch takes it from `__init__.py` (`[tool.hatch.version]`).  The FastAPI app
+imports `__version__`.  Don't add a second copy anywhere.
 
-### 2. Verify Changes
+## Cutting a Release
 
-```bash
-grep -r "0.3.0" --include="*.py" --include="*.toml" .
-```
-
-Should show exactly three matches (plus any in `.venv/` which can be ignored).
-
-### 3. Regenerate SBOM
+### 1. Bump the version on main
 
 ```bash
-source .venv/bin/activate
-cyclonedx-py environment --output-format json -o sbom.json
+sed -i 's/__version__ = ".*"/__version__ = "0.5.0"/' src/openchargeback/__init__.py
+git add src/openchargeback/__init__.py
+git commit -m "chore(release): 0.5.0"
+git push origin main
 ```
 
-### 4. Run Tests
+Let that push go green first.  It's the same commit the tag will point at.
+
+### 2. Tag it
 
 ```bash
-python -m pytest tests/ -v
+git tag -a v0.5.0 -m "v0.5.0"
+git push origin v0.5.0
+git push github v0.5.0
 ```
 
-### 5. Commit and Tag
+The tag pipeline runs the same gates as a push.  Then **`release-guard`**
+refuses the release unless all of these hold:
 
-```bash
-git add pyproject.toml src/openchargeback/__init__.py src/openchargeback/web/app.py sbom.json
-git commit -m "Bump version to 0.3.0"
-git tag v0.3.0
-git push origin main --tags
-```
+- the tag is exactly `vMAJOR.MINOR.PATCH`.  Pre-release tags like `v0.5.0rc1`
+  don't publish; only `v*` tags start a pipeline at all
+- the tag equals `v` + `__version__`
+- the tagged commit is on `main`
+
+Only then do `build-and-push` and `deploy-demo` run.
 
 ## Checking Current Version
 
-### From CLI
-
 ```bash
-source .venv/bin/activate
 python -c "from openchargeback import __version__; print(__version__)"
-```
-
-### From Package Metadata
-
-```bash
 pip show openchargeback | grep Version
-```
-
-### From Files
-
-```bash
-grep 'version' pyproject.toml | head -1
-grep '__version__' src/openchargeback/__init__.py
-grep 'version=' src/openchargeback/web/app.py
 ```
 
 ## Pre-release Versions
 
-For pre-release versions, use suffixes:
-
-- `0.3.0-alpha.1` - Alpha release
-- `0.3.0-beta.1` - Beta release
-- `0.3.0-rc.1` - Release candidate
-
-Note: PEP 440 uses different syntax (`0.3.0a1`, `0.3.0b1`, `0.3.0rc1`), so for Python packaging, prefer:
-
-```
-0.3.0a1   # Alpha
-0.3.0b1   # Beta
-0.3.0rc1  # Release candidate
-```
-
-## Future Improvement
-
-Consider using a tool like `bump2version` or `hatch version` to automate version updates across all files:
-
-```bash
-# With bump2version (not currently configured)
-bump2version minor  # 0.2.0 -> 0.3.0
-bump2version patch  # 0.2.0 -> 0.2.1
-```
+PEP 440 suffixes (`0.5.0a1`, `0.5.0b1`, `0.5.0rc1`) are fine for local builds.
+`release-guard` won't publish them to the demo.
