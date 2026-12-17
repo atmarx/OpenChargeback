@@ -143,7 +143,31 @@ These dates enable warnings in billing statements for expiring projects.
 
 ### Azure
 
-Apply tags at the Resource Group level (inherited by resources):
+Apply tags at the Resource Group level, **and turn on tag inheritance in Cost
+Management.**  Resources don't inherit resource-group tags by themselves.
+Without inheritance, an RG tag never reaches the cost export, and every row
+arrives untagged and lands in the review queue.
+
+Turn it on at the EA enrollment, MCA billing profile, or subscription scope:
+Cost Management → Settings → *Tag inheritance*.  Three behaviors matter for
+chargeback:
+
+- **It rewrites the current month.**  A tag change reaches the current month's
+  usage records in about 8–24 hours.  Change `fund_org` on the 15th and the
+  *whole* month exports under the new value.  Make funding switches on the
+  1st.  Past months aren't refreshed, so a closed month keeps the value it
+  closed with.
+- **Resource tags win by default.**  A stale `fund_org` left on one resource
+  overrides the RG's value for that resource's rows.  Either turn on "use the
+  subscription/resource group tag" (`preferContainerTags`), or don't put
+  chargeback tags on resources at all.
+- **Only stable keys belong in tags.**  A value rewritten nightly (a
+  remaining balance, a burn rate, an as-of date) would rewrite every row of
+  the month, every night.  Keep those in the system that computes them.  The
+  tag carries the key (`fund_org`, an encumbrance ID), never the facts about
+  it.
+
+See [Group and allocate costs using tag inheritance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/enable-tag-inheritance).
 
 ```bash
 az group create \
