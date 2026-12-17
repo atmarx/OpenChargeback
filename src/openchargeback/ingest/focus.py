@@ -112,11 +112,23 @@ def parse_tags(tags_value: str | dict[str, Any] | None, tag_mapping: dict[str, s
     if not isinstance(tags, dict):
         return {}
 
-    # Extract mapped fields
+    # Extract mapped fields.  Azure tag keys are case-insensitive, and its tag
+    # inheritance matches them case-sensitively, so one export can carry
+    # `Fund_Org` from a resource and `fund_org` from its RG.  An exact key wins.
+    # Failing that, case variants that agree are the same tag.  Variants that
+    # disagree are left unset, so review flags the row instead of OCB picking
+    # a fund.
     result = {"raw": tags}
+    folded: dict[str, list[Any]] = {}
+    for key, value in tags.items():
+        folded.setdefault(str(key).lower(), []).append(value)
     for internal_name, tag_key in tag_mapping.items():
         if tag_key in tags:
             result[internal_name] = tags[tag_key]
+            continue
+        variants = folded.get(tag_key.lower(), [])
+        if variants and all(v == variants[0] for v in variants):
+            result[internal_name] = variants[0]
 
     return result
 

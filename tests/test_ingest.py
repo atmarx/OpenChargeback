@@ -107,6 +107,27 @@ class TestParseTags:
         assert result["pi_email"] == "user@test.edu"
         assert result["project_id"] == "climate-2"
 
+    def test_key_case_variant_is_the_same_tag(self, default_tag_mapping):
+        """Azure tag keys are case-insensitive: Fund_Org on a resource is fund_org."""
+        result = parse_tags({"Fund_Org": "BIO-2024-001", "PI_Email": "a@x.edu"}, default_tag_mapping)
+        assert result["fund_org"] == "BIO-2024-001"
+        assert result["pi_email"] == "a@x.edu"
+
+    def test_exact_key_beats_a_case_variant(self, default_tag_mapping):
+        result = parse_tags({"fund_org": "EXACT", "FUND_ORG": "OTHER"}, default_tag_mapping)
+        assert result["fund_org"] == "EXACT"
+
+    def test_agreeing_case_variants_resolve(self, default_tag_mapping):
+        """Inheritance can deliver Fund_Org (resource) and FUND_ORG (RG) on one row."""
+        result = parse_tags({"Fund_Org": "BIO-1", "FUND_ORG": "BIO-1"}, default_tag_mapping)
+        assert result["fund_org"] == "BIO-1"
+
+    def test_disagreeing_case_variants_are_not_guessed(self, default_tag_mapping):
+        """Two different funds under one key: leave it unset so review flags the row."""
+        result = parse_tags({"Fund_Org": "BIO-1", "FUND_ORG": "CHEM-2"}, default_tag_mapping)
+        assert "fund_org" not in result
+        assert result["raw"] == {"Fund_Org": "BIO-1", "FUND_ORG": "CHEM-2"}
+
     def test_none_value(self, default_tag_mapping):
         """None returns empty dict."""
         assert parse_tags(None, default_tag_mapping) == {}
