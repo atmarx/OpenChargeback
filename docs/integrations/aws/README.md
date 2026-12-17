@@ -1,44 +1,46 @@
 # AWS FOCUS Export Guide
 
-This guide shows the billing manager how to get AWS cost data into OpenChargeback (OCB). AWS already speaks FOCUS natively, so there is no script to write and no preprocessor to maintain — you turn on a monthly export, make sure your resources carry the right tags, and arrange for the file to land where OCB can read it.
+This guide shows the billing manager how to get AWS cost data into OpenChargeback (OCB).  AWS emits FOCUS natively, so there's no converter to write: you turn on a Data Export, make sure your resources carry the right tags, and arrange for the file to land where OCB can read it.
 
-> **Don't panic.** Unlike the [Slurm](../slurm/) and Qumulo guides, there is **no custom exporter to build here**. AWS Data Exports emits FOCUS-format data for you. Your real work is tagging discipline and a small delivery step. If any part of the delivery automation needs a few lines of glue code, you can hand this document to your institutional AI assistant — see [Using AI Assistance](#using-ai-assistance-for-implementation) at the end.
+> **One thing to check before go-live.**  AWS documents the FOCUS `Tags` column only as `map<string, string>`.  It does not document how that map is written into a CSV cell, or whether your tag keys arrive bare (`pi_email`) or prefixed (`user:pi_email`).  OCB reads the cell as a JSON object with bare keys, and a cell it can't read yields **no tags, silently**: every row lands in the review queue.  Run the **[tag-behavior test](tag-behavior-test.md)**, or [inspect one raw Tags cell](#check-one-raw-tags-cell), before you trust a month.
 
 ### Must-Read Sections
 
-Before you touch the console, review these:
+1. **[Setting the Required Tags](#setting-the-required-tags)**: the tags OCB needs, activation, backfill, and the college-default / group-override problem
+2. **[Exporting the FOCUS Report](#exporting-the-focus-report)**: the Data Export, with the CLI path, bucket policy and IAM
+3. **[Automating Delivery to OCB](#automating-delivery-to-ocb)**: getting one month's file from S3 into OCB
+4. **[Using AI Assistance](#using-ai-assistance-for-implementation)**: generating the delivery glue
 
-1. **[Setting the Required Tags](#setting-the-required-tags)** — the tags OCB needs, and how to handle the college-owns-the-outer-scope, group-overrides-the-inner-scope problem with fall-through
-2. **[Exporting the Monthly FOCUS Report](#exporting-the-monthly-focus-report)** — turning on AWS Data Exports with the FOCUS table
-3. **[Automating Delivery to OCB](#automating-delivery-to-ocb)** — getting the file from S3 to OpenChargeback
-4. **[Using AI Assistance](#using-ai-assistance-for-implementation)** — how to use this doc to generate any delivery glue you need
-
-Everything else is reference for edge cases and troubleshooting.
+Everything else is reference.
 
 ---
 
 ## Overview
 
-**Goal**: Deliver a monthly FOCUS-format cost file from AWS into OpenChargeback, with every charge attributed to the correct PI and fund/org.
+**Goal**: deliver a monthly FOCUS-format cost file from AWS into OpenChargeback, with every charge attributed to the correct PI and fund/org.
 
-**Data Source**: AWS Billing and Cost Management → **Data Exports**, using the **FOCUS 1.2 with AWS columns** table. This export is native FOCUS — AWS produces the standardized `ListCost`, `ContractedCost`, `BilledCost`, and `EffectiveCost` columns for you.
+**Data source**: AWS Billing and Cost Management → **Data Exports**, FOCUS 1.2 with AWS columns (`FOCUS_1_2_AWS`).  AWS produces the standard `ListCost`, `ContractedCost`, `BilledCost` and `EffectiveCost` columns.
 
-**Billing Model**: AWS calculates the costs. You do not compute rates or subsidies in a script. OCB reads the four cost columns directly. The discount transparency story (list vs. billed) is already handled by AWS — `ListCost` is the public on-demand price and `BilledCost`/`EffectiveCost` reflect your discounts, Savings Plans, and credits.
+**Billing model**: AWS calculates the costs, and OCB reads the cost columns directly.  `ListCost` is the public on-demand price, and `BilledCost`/`EffectiveCost` reflect your discounts and Savings Plans.  Credits arrive as their own rows (`ChargeCategory` = Credit, per the FOCUS 1.0 definition; not checked against the 1.2 column definition), not folded into the usage rows.
+
+**Where it has to run**:
+
+- **The management account** (or a standalone account).  "If you're using a management account, your FOCUS 1.2 with AWS columns table includes cost and usage data for the management account and all member accounts in your organization.  If you're using a member account, your FOCUS 1.2 with AWS columns table only includes cost and usage data for that member account."  Activating tags, backfilling them and defining Cost Categories are management-account only as well.
+- **us-east-1.**  Data Exports is available only there.  Use `--region us-east-1` for `bcm-data-exports` and `ce` calls.
 
 **What you actually do**:
 
-1. Tag resources so `pi_email` and `fund_org` reach the FOCUS `Tags` column.
-2. Activate those tag keys as cost allocation tags (there's a lag — read on).
-3. Turn on the FOCUS Data Export.
-4. Move the monthly file to where OCB ingests it.
-
-> **No preprocessor needed.** AWS emits FOCUS natively, so OCB ingests the export directly. The one wrinkle is the **cost-allocation-tag activation lag** described below — tagging is not instantaneous in the cost data.
+1. Tag resources (and accounts) so `pi_email` and `fund_org` reach the FOCUS `Tags` column.
+2. Activate those keys as cost allocation tags in the management account.
+3. Create the FOCUS Data Export.
+4. Check how the `Tags` cell arrives (above), and set `tag_mapping` to match.
+5. Move each closed month's file to where OCB ingests it.
 
 ---
 
 ## Setting the Required Tags
 
-OCB attributes each charge from the FOCUS `Tags` column. The canonical list of tags lives in **[TAG-SPECIFICATION.md](../TAG-SPECIFICATION.md)** — link to it, don't re-derive it. The short version:
+OCB attributes each charge from the FOCUS `Tags` column.  The canonical tag list lives in **[TAG-SPECIFICATION.md](../TAG-SPECIFICATION.md)**.  The short version:
 
 | Tag | Status | Example |
 |-----|--------|---------|
@@ -47,14 +49,12 @@ OCB attributes each charge from the FOCUS `Tags` column. The canonical list of t
 | `project_id` | Recommended | `climate-modeling` |
 | `cost_center` | Recommended | `CC-12345` |
 | `account_code` | Optional | `54100` |
-| `end_date` | Optional | `2025-06-30` |
-| `reconciliation_end` | Optional | `2025-09-30` |
+| `end_date` | Optional | `2026-06-30` |
+| `reconciliation_end` | Optional | `2026-09-30` |
 
-**The tag key names are your institution's choice.** OCB maps whatever you use to its internal fields in `config.yaml` (`tag_mapping:`). If your AWS admins already standardized on `PIEmail` and `FundOrg`, map those — don't rename everything in AWS.
+**The tag key names are your institution's choice.**  OCB maps whatever you use to its internal fields in `config.yaml` (`tag_mapping:`).  If your AWS admins standardized on `PIEmail` and `FundOrg`, map those.  Don't rename everything in AWS.
 
 ### Step 1: Put the tags on resources
-
-The plain-CLI way (one resource):
 
 ```bash
 # Conceptual example: tag an EC2 instance
@@ -66,94 +66,122 @@ aws ec2 create-tags \
     Key=project_id,Value=climate-modeling
 ```
 
-In practice, push tags through Infrastructure as Code (CloudFormation/Terraform) so every resource is born tagged. Tagging by hand after the fact is how charges end up in OCB's review queue.
+In practice, push tags through Infrastructure as Code (CloudFormation or Terraform) so every resource is born tagged.  Tagging by hand after the fact is how charges end up in OCB's review queue.
 
-### Step 2: Activate the tags as cost allocation tags (mind the lag)
+`aws:createdBy` (an AWS-generated tag) has to be activated by the management account, and it's applied only "to resources that are created after the AWS-generated tag is activated."
 
-This is the step people forget. **A tag does not appear in your cost data just because it's on a resource.** You must activate it as a *user-defined cost allocation tag* in the Billing console:
+### Step 2: Activate the keys as cost allocation tags
+
+**A tag doesn't appear in your cost data just because it's on a resource.**  The management account (or a standalone account) has to activate it as a *user-defined cost allocation tag*:
 
 1. Billing and Cost Management console → **Cost allocation tags**.
-2. Select the tag keys (`pi_email`, `fund_org`, `project_id`, …).
+2. Select the keys (`pi_email`, `fund_org`, `project_id`, …).
 3. Choose **Activate**.
 
-**The activation lag, verified from current AWS docs:**
+Or by CLI, at most 20 keys per call:
 
-- After you first apply a tag to a resource, it can take **up to 24 hours** for that tag key to even show up on the Cost allocation tags page so you can activate it.
-- After you activate it, it can take **up to another 24 hours** for the key to actually start flowing into your cost data.
-- Activation is **not retroactive** — costs already recorded before activation won't suddenly grow the new tag column.
-
-> **Plan ahead.** Activate `pi_email` and `fund_org` *before* the billing month you care about, not on the last day. A tag activated mid-month only attributes the rest of that month. Charges from before activation arrive in OCB untagged and land in the review queue.
-
-### The hierarchy / fall-through problem (the important part)
-
-Here's the real-world situation. A **college owns an outer scope** — an AWS Organizations OU, or a whole member account. Inside it, a **research group has their own `fund_org`** and wants to override the college default. But sometimes the group forgets to tag a resource, and when the inner tag is blank you want the charge to **fall through** to the college's outer default rather than land unattributed.
-
-Be honest about how AWS works here, because it's a common trap:
-
-> **AWS does not auto-inherit resource tags.** A tag on an OU or an account is **not** copied down onto the EC2 instances inside it. There is no native "tag inheritance" for resource tags. So you cannot rely on "tag the account and the instances inherit it." That mechanism does not exist.
-
-What you actually have are three real tools. Pick the combination that fits how your org is structured:
-
-#### Tool 1 — AWS Cost Categories (this is your fall-through engine)
-
-**Cost Categories** is the right tool for "use the inner tag if present, otherwise fall back to the outer default." It groups line items by *rules*, and crucially:
-
-- Rules are processed **in order, first match wins**.
-- A rule of type **inherited value** can dynamically pull its value from a **tag key** (`DimensionName = TAG`) **or** from the **account name** (`DimensionName = LINKED_ACCOUNT_NAME`).
-- You can set a **default value** for any line item that matches no rule.
-
-That ordering is exactly the fall-through you want. Define a Cost Category called, say, `effective_fund_org`:
-
-```
-Rule 1 (inherited value, TAG):
-    Inherit value from tag key "fund_org"
-    → if the resource carries a fund_org tag, the group's override wins.
-
-Rule 2 (inherited value, LINKED_ACCOUNT_NAME):
-    Inherit value from the account name
-    → e.g. the "Biology-College" account name carries the outer default.
-
-Default value:
-    "UNATTRIBUTED-REVIEW"
-    → nothing matched at all; OCB flags it for review.
+```bash
+aws ce update-cost-allocation-tags-status --region us-east-1 \
+  --cost-allocation-tags-status TagKey=pi_email,Status=Active TagKey=fund_org,Status=Active
 ```
 
-Because rule order is first-match-wins, a resource with its own `fund_org` tag never reaches Rule 2 — the group's override sticks. A resource with a blank `fund_org` skips Rule 1 and falls through to the account-level value in Rule 2. A resource in neither hits the default and shows up in OCB's review queue. That's precisely the "override at the inner level, fall back to the outer" behavior AWS otherwise won't give you.
+**Timing, from AWS's docs:** "it can take up to 24 hours for the tag keys to appear" on the page after you first tag a resource.  "After you activate a tag key, its status changes immediately.  AWS Cost Explorer, Data Exports, and the AWS Cost and Usage Report show the change after their next data refresh, which can take up to 24 hours."  The default quota is 500 active keys, and keys are case-sensitive in AWS.  (OCB matches a key in another case only when the variants agree; see `parse_tags`.)
 
-Cost Categories values appear in the FOCUS export's AWS-specific columns (the `x_` columns, e.g. `x_CostCategories`). If you'd rather have the resolved value land directly in the OCB `fund_org` field, you have two clean options:
+### Backfill: activation can reach back 12 months
 
-- Map the OCB `fund_org` field to the resource tag in `config.yaml` and accept that the fall-through only happens at review time, **or**
-- Have your delivery step (or a tiny transform) copy the resolved Cost Category value into the `Tags` JSON before OCB ingests it. Most institutions just map the tag and let OCB's review queue catch the blanks — simpler, and the audit trail is cleaner.
+Activating late used to mean losing the earlier part of the month.  It doesn't any more.  A **backfill** starts "from the first day of the current month or of any of the previous 12 months," and "Backfill will update your Cost Explorer, Data Exports, and AWS Cost and Usage Report automatically."  So it **rewrites past FOCUS files**.
 
-#### Tool 2 — AWS Organizations tag policies (enforce that keys exist)
+What it does and doesn't do:
 
-**Tag policies** standardize which tag keys must exist and how they're cased. You attach a policy at the **root, an OU, or a specific account** — so the org chooses the enforcement level. Tag policies have two modes:
+- "A backfill changes only whether each tag key is active in past months.  It doesn't add tags to past usage."  A resource you tag today still has no tag on last month's usage.
+- One request per 24 hours, management or standalone account only.
+- It applies the **current status of every key**, so it can also *deactivate* keys historically.  Check the whole key list before you run one.
 
-- **Reporting mode** — flags non-compliant resources without blocking anything. Good first step; pairs naturally with OCB's soft enforcement (charges flagged for review, not rejected).
-- **Enforcement mode** — can block tag operations that violate the policy, and can check IaC deployments (CloudFormation, Terraform, Pulumi) against required tag keys *before* resources are created.
+```bash
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from 2026-11-01T00:00:00Z
+aws ce list-cost-allocation-tag-backfill-history --region us-east-1
+```
 
-A tag policy is how the college says "every resource in this OU must carry a `fund_org` key." It governs the *key*, not whether the *value* is right.
+> **For OCB:** a backfill changes files for months you may already have closed.  If you backfill after importing a month, re-import that month, or knowingly leave it as it was billed.
 
-#### Tool 3 — Service Control Policies (hard-deny creation without tags)
+### When a tag value changes mid-month
 
-If you want the strongest enforcement, an **SCP** at the OU or account level can deny resource-creating API calls unless a required tag key is present (e.g. deny `ec2:RunInstances` when `aws:RequestTag/fund_org` is absent). This is the hammer — use it where untagged spend is genuinely unacceptable. Test SCPs on a throwaway account first; a too-broad SCP can block people from creating resources they legitimately need.
+The operator question is "if I change `fund_org` on the 15th, what do the 1st–14th say?"  AWS states an answer only for the **legacy cost allocation report**: "If you add or change the tags on a resource partway through a billing period, costs are split into two separate lines … The first line shows costs before the update, and the second line shows costs after the update."  **For FOCUS exports it isn't documented.**  The [tag-behavior test](tag-behavior-test.md) settles it for your account in a few days.
 
-#### Choosing the enforcement level — your call, not ours
+Also note: a "Cost data delivery" preference is rolling out in December 2026.  Under *Prioritize timeliness*, tags, account names and Cost Categories update "within 24 hours.  For example, a change to a tag value … appears within 24 hours."  That means month-to-date rows can arrive before their tags.  Older payers default to *Prioritize consistency*.  Either way, import a month only after it closes and settles (see [timing](#when-a-month-is-final)).
 
-There's no single right answer, and OCB doesn't require one. Sane options:
+### The fall-through problem
 
-| If you want… | Use | Where you attach it |
-|--------------|-----|---------------------|
-| Catch mistakes after the fact, no blocking | Tag policy in **reporting mode** + OCB review queue | OU or account |
-| Override-with-fall-through attribution | **Cost Categories** inherited-value rules | Organization-wide |
-| Require the key, warn IaC pipelines | Tag policy in **enforcement mode** | OU |
+The real-world situation: a **college owns an outer scope** (a member account, or an OU of them).  Inside it, a **research group has its own `fund_org`** and wants to override the college default.  When the group forgets to tag a resource, you want the charge to **fall through** to the college default rather than land unattributed.
+
+AWS doesn't copy account or OU tags onto the resources inside them.  But since December 2025 it doesn't need to for billing:
+
+#### Tool 1: Account tags as cost allocation tags (the outer default)
+
+Since 2025-12-19, tags on an **AWS account** can be activated as cost allocation tags, and they "automatically apply to all metered usage within tagged accounts," including in Cost and Usage Reports (CUR 2.0 and FOCUS).  This is the natural place for the college default: tag the college's account with `fund_org=COLLEGE-OF-SCIENCE-GENERAL`.  It also covers charges that can't carry a resource tag, such as credits, refunds and untaggable services.
+
+Two things aren't documented:
+
+- **The key format in FOCUS.**  CUR 2.0 writes account tags as `accountTag/<key>`.  FOCUS may use the same prefix or something else.  If it's prefixed, the account tag and the resource tag are *different keys* in `Tags`, and OCB maps only one key per field.  Run the test with an account tag (see the [test's optional extension](tag-behavior-test.md#optional-account-tags-and-backfill)) before relying on this.
+- **Whether OU tags are inherited.**  Unverified.  Tag the accounts.
+
+#### Tool 2: Cost Categories (explicit fall-through rules)
+
+**Cost Categories** evaluate rules in order: "the first rule to match is used."  An *inherited value* rule can take its value from a `TAG` or from `LINKED_ACCOUNT_NAME`, and you can set a default for anything that matches nothing.  Define a Cost Category, say `effective_fund_org`:
+
+```
+Rule 1 (inherited value, TAG):                 tag key "fund_org"
+    → a resource with its own fund_org keeps it (the group's override)
+Rule 2 (inherited value, LINKED_ACCOUNT_NAME):  the account name
+    → e.g. the "Biology-College" account carries the outer default
+Default value: "UNATTRIBUTED-REVIEW"
+    → nothing matched; OCB flags it for review
+```
+
+**How the value reaches OCB:** in FOCUS 1.2, Cost Category values are in the `Tags` column itself, "with the "aws:tags:CostCategory/" prefix."  (In FOCUS 1.0 they were in a separate `x_CostCategories` column.)  So you can point OCB straight at it, without a transform:
+
+```yaml
+tag_mapping:
+  fund_org: "aws:tags:CostCategory/effective_fund_org"   # exact key: confirm with the test
+```
+
+Confirm the exact key in a real export before you rely on it.  AWS gives the prefix but not a full worked key.
+
+Cost Category rules have their own time rules:
+
+- "Cost categories are effective at the start of the current month."  A rule change re-categorizes the current month from the 1st.
+- `EffectiveStart` can reach back: "Dates can't be before the previous twelve months."  A change there restates closed months, so re-import or knowingly leave them.
+- Tag rules "match only costs that had the tag in that month."
+- New rules take up to 24 hours to show as Applied.  Management or standalone account only.
+
+#### Tool 3: Tag policies (standardize the keys)
+
+**Tag policies** in AWS Organizations standardize tag keys and allowed values, attached at the root, an OU or an account.  Their limits matter:
+
+- "Untagged resources or tags that aren't defined in the tag policy aren't evaluated for compliance."  A tag policy on its own won't find the resource that has no `fund_org` at all.
+- Checking that a required key is *present* is a separate feature: `report_required_tag_for` in the policy, plus IaC hooks (added 2025-11) that check deployments before resources are created.  It's separate from the policy's enforcement of values.
+
+A tag policy is how the college says "if `fund_org` is present, it's spelled this way, with one of these values."  It governs the key and its values, not whether every resource has one.
+
+#### Tool 4: Service Control Policies (hard-deny creation without tags)
+
+An **SCP** at the OU or account level can deny resource-creating calls unless a required tag key is present (e.g. deny `ec2:RunInstances` when `aws:RequestTag/fund_org` is absent).  This is the hammer.  Use it where untagged spend is genuinely unacceptable, and test it on a throwaway account first.
+
+#### Choosing the combination: your call, not ours
+
+| If you want… | Use | Where |
+|--------------|-----|-------|
+| A college-wide default that covers everything in an account | **Account tags** | Each college account |
+| Override-with-fall-through in one resolved value | **Cost Categories** inherited-value rules | Organization-wide |
+| Consistent key spelling and values | **Tag policy** | OU or account |
+| Find resources missing a required key | `report_required_tag_for` + OCB's review queue | OU or account |
 | Hard-block untagged resource creation | **SCP** | OU or account |
 
-Most research institutions start with Cost Categories for fall-through plus a tag policy in reporting mode, then tighten to enforcement once the tagging habit sticks. OCB's soft enforcement means an occasional blank tag is a review-queue item, not a catastrophe — so you don't have to lead with SCPs.
+OCB's soft enforcement means an occasional blank tag is a review-queue item, not a catastrophe, so you don't have to lead with SCPs.
 
 ### Tag-to-FOCUS mapping
 
-Activated cost allocation tags flow into the FOCUS `Tags` column as JSON. OCB then maps them:
+Activated tags reach the FOCUS `Tags` column, which AWS documents as `map<string, string>`.  OCB maps keys to its fields:
 
 ```yaml
 # config.yaml
@@ -162,202 +190,310 @@ tag_mapping:
   fund_org: "fund_org"        # Required
   project_id: "project_id"    # Recommended
   cost_center: "cost_center"  # Recommended
-  # Map your institution's real AWS tag key names on the right-hand side.
 ```
 
-See **[TAG-SPECIFICATION.md](../TAG-SPECIFICATION.md)** for the full field reference and `fund_org` format patterns.
+> **Before go-live: confirm what the `Tags` cell actually looks like.**  Two things are undocumented, and both decide whether this mapping works at all:
+>
+> 1. **Serialization.**  AWS documents only `map<string, string>`, not how a map is written into a CSV cell.  OCB parses the cell with `json.loads`.  If the cell isn't a JSON object, OCB reads **no tags from that row, without an error**, and every row lands unattributed in the review queue.
+> 2. **Key prefix.**  No current FOCUS page says whether user tag keys arrive bare (`pi_email`) or prefixed (`user:pi_email`, as the legacy cost allocation report did).  The GA conformance pages list no `Tags` gap, which suggests bare keys, but nothing states it.  If they're prefixed, put the prefixed key on the right-hand side above.
+>
+> Run the **[tag-behavior test](tag-behavior-test.md)**: its report prints a sample of any cell that isn't JSON and names any prefixed keys.  Or [check one raw Tags cell](#check-one-raw-tags-cell) from your first real export.
+
+See **[TAG-SPECIFICATION.md](../TAG-SPECIFICATION.md)** for the full field reference.
 
 ---
 
-## Exporting the Monthly FOCUS Report
+## Exporting the FOCUS Report
 
-AWS produces FOCUS data through **Data Exports** in the Billing and Cost Management console. This is the modern path — it replaces the old Cost and Usage Report (CUR) workflow. (CUR 2.0 still exists as a separate table type; you do **not** need it for OCB. Pick the FOCUS table and skip CUR entirely.)
+AWS produces FOCUS through **Data Exports** in Billing and Cost Management.  This replaces the old Cost and Usage Report workflow.  (CUR 2.0 is a separate table; you don't need it for OCB.)
 
 ### Which FOCUS version
 
-Verified against current AWS docs (June 2026):
+- **FOCUS 1.2 with AWS columns** (`FOCUS_1_2_AWS`): GA since November 2025.  "57 FOCUS columns + 3 AWS columns (60 total)": `x_Discounts`, `x_Operation`, `x_ServiceCode`.  One table setting: `TIME_GRANULARITY` = `HOURLY | DAILY | MONTHLY`.  **Use this.**  `DAILY` keeps the file small and is plenty for monthly chargeback.
+- **FOCUS 1.0 with AWS columns** (`FOCUS_1_0_AWS`): "There are no table configurations," and exports are hourly only.  Cost Categories sit in `x_CostCategories` instead of `Tags`.
 
-- **FOCUS 1.2 with AWS columns** — generally available since **November 2025**. This is the one to choose. It adds invoice reconciliation (`InvoiceId`) and capacity-reservation columns on top of 1.0.
-- **FOCUS 1.0 with AWS columns** — GA since November 2024. Still available; fine as a fallback if your tooling pinned to it. OCB reads either — it only needs the FOCUS-standard columns (`BillingPeriodStart`, `BilledCost`, `Tags`, plus the cost columns).
+1.2 is "not backwards compatible with FOCUS 1.0 … You'll need to create a new FOCUS 1.2 export."  You can't switch an existing 1.0 export to 1.2.
 
-Use **FOCUS 1.2** unless you have a reason not to.
+**Quota:** "Number of exports of FOCUS 1.2 table (FOCUS_1_2_AWS): 2" per account.  The tag-behavior test uses one while it runs.
 
-### Creating the export
+**Can you edit an export later?**  AWS's docs disagree with themselves.  One page says "Table configurations can't be changed after an export is created" and "the table selected can't be changed."  Another says you can update table configurations, time granularity, compression type and file format.  Plan to **recreate** rather than edit.
 
-1. Open the **Billing and Cost Management console** → **Data Exports**.
-2. **Create export** → **Standard data export**.
+### Creating the export (console)
+
+1. In the **management account**, open **Billing and Cost Management** → **Data Exports**.  Region: us-east-1.
+2. **Create** → **Standard data export**.
 3. **Export name**: e.g. `ocb-focus-monthly`.
-4. **Data table**: select **FOCUS 1.2 with AWS columns**. (Note: the FOCUS table has **no table configurations** to fuss with — unlike CUR 2.0, there are no resource-ID or split-cost toggles. It just works.)
-5. **Column selection**: select all columns (OCB ignores the ones it doesn't use; selecting all future-proofs you).
-6. **Refresh cadence**: for billing/cost exports the only option is **Daily** — the export is refreshed up to once per day with the current month's running data. The file is **partitioned by billing period**, so each calendar month is its own partition. You ingest the completed month into OCB.
-7. **File versioning**:
-   - **Overwrite existing file** — each refresh overwrites within the billing-period partition. Cleaner S3, simplest for OCB. Recommended.
-   - **Create new file** — keeps every refresh as a separate directory for change tracking. Only choose this if you need that history; it complicates "which file do I ingest."
-8. **Compression / format**: choose **gzip – text/csv** so OCB ingests CSV directly. (Parquet is also offered, optimized for Athena/Redshift — only pick it if you have a Parquet step in your pipeline.)
-9. **Storage settings**: choose an S3 bucket in **this account** (or another account if billing is centralized). Set an **S3 path prefix** like `ocb/focus/`.
-10. **Create**.
+4. **Data table**: the user guide lists **FOCUS 1.2 with AWS columns**.  AWS's GA blog shows a single table, **FOCUS with AWS columns**, with a 1.0/1.2 dropdown.  Pick 1.2 either way.
+5. **Time granularity**: **Daily**.
+6. **Columns**: all of them.  OCB ignores the ones it doesn't use.
+7. **Refresh cadence**: **Daily** is the only option.  "The export is refreshed each time the source data updates, at least once a day and up to three times a day."
+8. **File versioning**:
+   - **Overwrite existing file**: "Each export refresh overwrites the previous delivery within the data partition."  One current copy per month.  **Recommended for OCB.**
+   - **Create new file**: every refresh is kept in its own folder.  Each one is a full month-to-date copy, so ingesting more than one of them double-counts.  You can switch from Create New to Overwrite later, "but not from Overwrite to Create New."
+9. **Compression / format**: **gzip – text/csv**.  The console also offers Parquet and zip; the FOCUS migration table lists only GZIP and Parquet, so zip for FOCUS is unverified.  OCB ingests CSV.
+10. **Storage**: an S3 bucket and a prefix like `ocb/focus`.  **If you pick an existing bucket in the console, "Data Exports will overwrite your existing S3 bucket policy."**  Use a dedicated bucket.
+11. **Create.**  The first delivery is "typically about 24 hours … might take up to 72 hours (3 days)."
+
+**Encryption:** "By default, your data exports are encrypted using server-side encryption with Amazon S3 managed keys (SSE-S3).  If you want to use … SSE-KMS … you need to trigger encryption with KMS after the export has been delivered."
+
+### Creating the export (CLI)
+
+The bucket needs this policy first.  "The following policy must be applied to every S3 bucket, whether owned by you or a different AWS account":
+
+```json
+{"Version":"2012-10-17","Statement":[{"Sid":"EnableAWSDataExportsToWriteToS3","Effect":"Allow",
+ "Principal":{"Service":["bcm-data-exports.amazonaws.com"]},"Action":["s3:PutObject"],
+ "Resource":"arn:aws:s3:::{bucket-name}/*",
+ "Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:bcm-data-exports:us-east-1:{source-account-id}:export/*"},
+              "StringEquals":{"aws:SourceAccount":"{source-account-id}"}}}]}
+```
+
+AWS's own Cloud Intelligence Dashboards template also grants `s3:GetBucketAcl` and `s3:GetBucketPolicy` to the same principal.  Whether those are required is unverified.
+
+Then the export.  The column list is the full 60-column FOCUS 1.2 set:
+
+```bash
+cat > export.json <<'EOF'
+{
+  "Name": "ocb-focus-monthly",
+  "DataQuery": {
+    "QueryStatement": "SELECT AvailabilityZone, BilledCost, BillingAccountId, BillingAccountName, BillingAccountType, BillingCurrency, BillingPeriodEnd, BillingPeriodStart, CapacityReservationId, CapacityReservationStatus, ChargeCategory, ChargeClass, ChargeDescription, ChargeFrequency, ChargePeriodEnd, ChargePeriodStart, CommitmentDiscountCategory, CommitmentDiscountId, CommitmentDiscountName, CommitmentDiscountQuantity, CommitmentDiscountType, CommitmentDiscountUnit, CommitmentDiscountStatus, ConsumedQuantity, ConsumedUnit, ContractedCost, ContractedUnitPrice, EffectiveCost, InvoiceId, InvoiceIssuerName, ListCost, ListUnitPrice, PricingCategory, PricingCurrency, PricingCurrencyContractedUnitPrice, PricingCurrencyEffectiveCost, PricingCurrencyListUnitPrice, PricingQuantity, PricingUnit, ProviderName, PublisherName, RegionId, RegionName, ResourceId, ResourceName, ResourceType, ServiceCategory, ServiceName, ServiceSubcategory, SkuId, SkuMeter, SkuPriceId, SkuPriceDetails, SubAccountId, SubAccountName, SubAccountType, Tags, x_Discounts, x_Operation, x_ServiceCode FROM FOCUS_1_2_AWS",
+    "TableConfigurations": { "FOCUS_1_2_AWS": { "TIME_GRANULARITY": "DAILY" } }
+  },
+  "DestinationConfigurations": { "S3Destination": {
+      "S3Bucket": "EXAMPLE-BUCKET", "S3BucketOwner": "111122223333",
+      "S3Prefix": "ocb/focus", "S3Region": "us-east-1",
+      "S3OutputConfigurations": { "OutputType": "CUSTOM", "Format": "TEXT_OR_CSV",
+                                  "Compression": "GZIP", "Overwrite": "OVERWRITE_REPORT" } } },
+  "RefreshCadence": { "Frequency": "SYNCHRONOUS" }
+}
+EOF
+aws bcm-data-exports create-export --region us-east-1 --export file://export.json
+```
+
+`S3BucketOwner` is optional; use it for a bucket in another account.  The query can filter, e.g. `WHERE SubAccountId = '…'` to export one college's accounts.  Supported operators are `= != <> < <= > >= AND OR NOT IN`, strings take single quotes, and the statement can be up to 36,000 characters.
+
+### IAM: who needs what
+
+No AWS managed policy grants Data Exports actions to users.  `job-function/Billing` covers the cost-allocation-tag and Cost Category actions, and `AWSBillingReadOnlyAccess` covers listing tags, but neither has any `bcm-data-exports` action.  Write custom policies.
+
+**To set up and manage the export** (management account):
+
+```json
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":[
+   "bcm-data-exports:CreateExport","bcm-data-exports:UpdateExport","bcm-data-exports:DeleteExport",
+   "bcm-data-exports:GetExport","bcm-data-exports:ListExports",
+   "bcm-data-exports:GetExecution","bcm-data-exports:ListExecutions",
+   "bcm-data-exports:GetTable","bcm-data-exports:ListTables",
+   "cur:PutReportDefinition"],"Resource":"*"},
+ {"Effect":"Allow","Action":["s3:CreateBucket","s3:PutBucketPolicy","s3:GetBucketPolicy"],
+  "Resource":"arn:aws:s3:::EXAMPLE-BUCKET"},
+ {"Effect":"Allow","Action":[
+   "ce:ListCostAllocationTags","ce:UpdateCostAllocationTagsStatus",
+   "ce:StartCostAllocationTagBackfill","ce:ListCostAllocationTagBackfillHistory"],"Resource":"*"}]}
+```
+
+`cur:PutReportDefinition` is documented as needed only for the CUR tables, but the Service Authorization Reference lists it as a dependent action of `CreateExport`, so it's included to be safe.  Add `ce:*CostCategoryDefinition` if the same person manages Cost Categories.  From a member account, the `ce` tag actions return `AccessDeniedException`.
+
+**To read and download the files** (the OCB delivery job):
+
+```json
+{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::EXAMPLE-BUCKET",
+  "Condition":{"StringLike":{"s3:prefix":["ocb/focus/*"]}}},
+ {"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::EXAMPLE-BUCKET/ocb/focus/*"}]}
+```
+
+Add `kms:Decrypt` only if you apply SSE-KMS after delivery.
 
 ### Where it lands in S3
 
-The export writes under your bucket and prefix, organized by export name and **billing-period partition**. Roughly:
+From AWS's delivery docs, for **overwrite** mode:
 
 ```
-s3://your-bucket/ocb/focus/ocb-focus-monthly/
-  data/
-    BILLING_PERIOD=2025-05/
-      ocb-focus-monthly-00001.csv.gz
-    BILLING_PERIOD=2025-06/
-      ocb-focus-monthly-00001.csv.gz
-  metadata/
-  manifest files...
+s3://<bucket>/<prefix>/<export-name>/data/<partition>/<export-name>-<chunk-number>.csv.gz
+s3://<bucket>/<prefix>/<export-name>/metadata/<partition>/<export-name>-Manifest.json
 ```
 
-The exact layout varies slightly with versioning and AWS updates, but the key idea holds: **one partition per billing month**, and you ingest the file(s) under the completed month's `BILLING_PERIOD=YYYY-MM/` folder. Because the current month refreshes daily, wait until the month closes (plus a day or two for AWS to finalize) before treating it as the bill.
+- **Partition** is `BILLING_PERIOD=YYYY-MM`.  AWS states that explicitly only for CUR 2.0.  For FOCUS it's likely but not stated verbatim.
+- **Chunks**: "Chunk numbers always have five digits … starting at 00001."  A big month is several chunks.
+- **Manifest**: the docs name it both `<export-name>-Manifest.json` and `Manifest.json`.  Match `*Manifest.json`.  "The Manifest.json is only delivered once all of the export data files have been delivered to S3."  Its `dataFiles` list is what to ingest: "We recommend identifying which files to ingest by programmatically reading this list."
+- **Leftover chunks**: in overwrite mode, extra chunks from an earlier, larger refresh are overwritten "with empty data."  A plain `aws s3 sync` of the partition can pull those empty files.  Read the manifest instead.
+- **Create-new** mode adds a `<timestamp>-<execution-id>/` folder per refresh under the partition.  Syncing the partition pulls every refresh: duplicates.
 
-### What OCB receives
+### When a month is final
 
-The FOCUS export already carries the columns OCB needs — see **[../../user-guide/focus-format.md](../../user-guide/focus-format.md)** for the column-by-column reference. No transform, no preprocessor. The `Tags` column carries your activated `pi_email` / `fund_org` JSON; the cost columns carry list vs. billed for discount transparency.
+The current month refreshes as usage arrives.  A closed month still changes: "After the billing period ends, AWS may update the export delivery for the previous billing period within the first two weeks after it ended."
+
+So: **import a month around the 15th of the next month, and finalize it in OCB after that.**  If you import early, re-import after the 15th, before you finalize: OCB matches re-imported rows to existing charges by identity, so a re-import updates rather than adds.  A finalized period is locked.
 
 ---
 
 ## Automating Delivery to OCB
 
-The export lands in S3. From there, getting it to OpenChargeback is the org's choice — OCB ingests a file, it doesn't reach into your AWS account. Point your pipeline at the **completed month's partition** and pick whichever of these fits your shop. Don't over-engineer it.
+The export lands in S3.  Getting it to OCB is your choice: OCB ingests a file, it doesn't reach into your AWS account.
 
-### Option A — Scheduled `aws s3 sync` (simplest)
+Two facts about OCB shape the delivery step:
 
-A cron job on the OCB host (or a nearby box) pulls the month's file after the billing period closes:
+- `openchargeback ingest` takes **one file**.
+- OCB keeps rows that share an identity (resource, charge period, category, SKU) apart only **within one file**.  So **join a month's chunks into one CSV with one header** before you ingest it, rather than ingesting each chunk separately.
+
+### Option A: scheduled pull, manifest-driven (simplest)
+
+A cron job on the OCB host pulls the closed month after AWS's restatement window:
 
 ```bash
-# Conceptual example: cron, runs the 3rd of each month for the prior month
-PERIOD=$(date -d "last month" +%Y-%m)
-aws s3 sync \
-  "s3://your-bucket/ocb/focus/ocb-focus-monthly/data/BILLING_PERIOD=${PERIOD}/" \
-  "/srv/openchargeback/incoming/aws/${PERIOD}/"
+# Conceptual example: cron on the 16th, for the prior month, overwrite-mode export
+set -euo pipefail
+PERIOD=$(date -d "-1 month" +%Y-%m)
+BASE="s3://your-bucket/ocb/focus/ocb-focus-monthly"
+DEST="/srv/openchargeback/incoming/aws/${PERIOD}"
+mkdir -p "${DEST}/parts"
 
-openchargeback ingest \
-  --source aws \
-  --period "${PERIOD}" \
-  "/srv/openchargeback/incoming/aws/${PERIOD}/"
+# The manifest names the data files.  Don't sync the folder: it may hold empty leftovers.
+MANIFEST=$(aws s3 ls "${BASE}/metadata/BILLING_PERIOD=${PERIOD}/" | awk '/Manifest\.json$/ {print $4}' | tail -n1)
+aws s3 cp "${BASE}/metadata/BILLING_PERIOD=${PERIOD}/${MANIFEST}" "${DEST}/Manifest.json"
+python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dataFiles"]))' \
+    "${DEST}/Manifest.json" | while read -r f; do aws s3 cp "$f" "${DEST}/parts/"; done
+
+# One CSV, one header
+first=1
+for p in "${DEST}"/parts/*.csv.gz; do
+  if [ "$first" = 1 ]; then zcat "$p"; first=0; else zcat "$p" | tail -n +2; fi
+done > "${DEST}/focus-${PERIOD}.csv"
+
+openchargeback ingest "${DEST}/focus-${PERIOD}.csv" --source aws --period "${PERIOD}"
 ```
 
-This is the least moving parts and the easiest to debug. Recommended unless you have a reason to push instead of pull.
+The example assumes `dataFiles` holds full `s3://` URIs.  AWS documents the field but not the element format, so check one manifest and adjust.
 
-### Option B — S3 event → Lambda → central file share
+### Option B: S3 event → Lambda → central file share
 
-If OCB ingests from a file share and you want delivery to be event-driven: an **S3 event notification** on the export prefix triggers a small **Lambda** that copies the new object to your central share (or to OCB's incoming bucket). Good when you want the file to arrive automatically the moment AWS finalizes the partition, with no cron to babysit.
+An **S3 event notification** on the `metadata/` prefix fires when a manifest lands, which is after all its data files are in place.  A small **Lambda** reads the manifest, copies the listed files and joins them.  Remember the two-week restatement window: either deliver only after the 15th, or let a later delivery replace the month and re-import.
 
-### Option C — SES/Lambda email to a designated address
+### Option C: SES email to a designated address
 
-If your OCB intake is an email inbox (some institutions route monthly bills that way): a Lambda triggered on the S3 event reads the object and emails it via **Amazon SES** to a designated address like `billing-intake@example.edu`. Heaviest of the three, but it fits orgs whose billing workflow is mailbox-driven.
+If your intake is a mailbox: a Lambda on the same manifest event emails the joined file via **Amazon SES** to an address like `billing-intake@example.edu`.  Heaviest of the three.
 
 ### Choosing
 
 | If… | Use |
 |-----|-----|
-| OCB host can reach S3 with read creds | **Option A** (cron `s3 sync`) |
-| You want push, file-share delivery | **Option B** (S3 event → Lambda) |
-| Your intake is an email inbox | **Option C** (SES) |
-
-All three are fine. Option A is what most people should start with.
+| OCB host can reach S3 with read credentials | **Option A** |
+| You want push, file-share delivery | **Option B** |
+| Your intake is an email inbox | **Option C** |
 
 ---
 
 ## Troubleshooting
 
-| Symptom | Likely Cause | Resolution |
+| Symptom | Likely cause | Resolution |
 |---------|--------------|------------|
-| Charges import but `Tags` is empty / PI blank | Cost allocation tag keys never activated, or activated too late | Activate `pi_email`/`fund_org` in **Cost allocation tags**; remember the up-to-24h + up-to-24h lag and that it isn't retroactive |
-| Tag is on the resource but not in the export | Activation lag, or tag applied after the charge was recorded | Wait up to 48h after activating; only charges *after* activation carry the tag |
-| Some resources fall to the wrong fund/org | Cost Category rule order, or account-name mismatch | Remember first-match-wins; put the tag (inner override) rule **before** the account (outer default) rule |
-| Everything lands in OCB's review queue | No fall-through configured and tags missing | Add a Cost Category default value and/or a tag policy in reporting mode to find the gaps |
-| Export file is Parquet, OCB wants CSV | Chose Parquet/Athena integration | Recreate or edit the export with **gzip – text/csv** |
-| Can't decide which month's file is "the bill" | Used **Create new file** versioning | Switch to **Overwrite**, or have your sync grab the latest object under the partition |
-| `RunInstances` denied for a legit user | Over-broad SCP requiring a tag | Loosen the SCP or move it to a tag policy in reporting mode; test SCPs on a throwaway account first |
+| **Every** row imports with no PI and no fund | The `Tags` cell isn't JSON, or the keys are prefixed | [Check one raw Tags cell](#check-one-raw-tags-cell); fix `tag_mapping` or convert the column in delivery |
+| Charges import but `Tags` is empty for some rows | Keys not activated, or activated after the usage | Activate in the management account; run a [backfill](#backfill-activation-can-reach-back-12-months) and re-import |
+| Tag is on the resource but not in the export | Up to 24h for the key to appear, plus up to 24h after activation | Wait; check activation status with `aws ce list-cost-allocation-tags` |
+| Activation fails with `AccessDeniedException` | Running in a member account | Activate from the management account |
+| Export only shows one account's costs | Export created in a member account | Create it in the management account |
+| Some resources fall to the wrong fund/org | Cost Category rule order, or account-name mismatch | First match wins: put the tag rule **before** the account rule |
+| A closed month's totals changed | AWS's two-week restatement, a backfill, or a Cost Category `EffectiveStart` change | Re-import that month after the 15th |
+| Month total is double what AWS shows | Create-new versioning: several refreshes ingested | Use only the newest refresh, or switch to Overwrite |
+| Empty files in the download | Overwrite leftovers | Download from the manifest's `dataFiles`, not the folder |
+| Export file is Parquet | Chose Parquet | Recreate the export with gzip text/csv |
+| Can't create a third FOCUS 1.2 export | Quota is 2 per account | Delete an unused one |
+| `RunInstances` denied for a legit user | Over-broad SCP | Loosen it; test SCPs on a throwaway account first |
+
+### Check one raw Tags cell
+
+```bash
+zcat ocb-focus-monthly-00001.csv.gz | python3 -c '
+import csv, sys
+for row in csv.DictReader(sys.stdin):
+    if row["Tags"]:
+        print(repr(row["Tags"])); break'
+```
+
+You want something like `'{"pi_email":"martinez.sofia@example.edu","fund_org":"BIOLOGY-GRANTS-2025"}'`: a JSON object with the keys exactly as `tag_mapping` names them.  Anything else needs a decision before go-live.
 
 ### Testing
 
 Before you trust the monthly run:
 
-1. Activate the tag keys and wait out the lag (up to 48h).
-2. Tag one test resource with `pi_email` and `fund_org`, let a day of usage accrue.
-3. Pull that month's partition and inspect the `Tags` column for your test values.
-4. Dry-run the import: `openchargeback ingest --dry-run`.
-5. Confirm totals and attribution, then schedule.
+1. Run the **[tag-behavior test](tag-behavior-test.md)**.  It settles the `Tags` format, the key prefix, and what a mid-month change does.
+2. Dry-run one real month: `openchargeback ingest <file> --source aws --period YYYY-MM --dry-run`.
+3. Compare OCB's month total to the AWS bill for the same accounts, and look at the review queue.
+4. Then schedule delivery.
 
 ---
 
 ## Using AI Assistance for Implementation
 
-Most of this guide is point-and-click in the AWS console — there's no exporter to write. The one place you might want code is the **delivery step** (Option B's Lambda, or a more elaborate sync). For that, an AI coding assistant (Copilot, ChatGPT, etc.) can generate it from this document.
+Most of this guide is console or CLI work.  The place you might want code is the **delivery step**.  An AI coding assistant can generate it from this document.
 
 ### How to Use This Document with AI
 
-1. **Paste this entire document** into your AI assistant as context.
-2. **Add the prompt below** after the document.
-3. **Answer the AI's clarifying questions** about your specific environment.
+1. **Paste this entire document** into your AI assistant.
+2. **Add the prompt below.**
+3. **Answer its clarifying questions** about your environment.
 4. **Review the generated code** before deploying.
 
 ### Sample Prompt for AI Assistant
 
-After pasting this entire specification document, add the following prompt:
-
 ```
 I need to automate delivery of an AWS Data Exports FOCUS 1.2 file into
-OpenChargeback each month. AWS already produces the FOCUS export — I do NOT
-need a preprocessor or any FOCUS conversion. I only need the delivery glue.
+OpenChargeback each month.  AWS already produces FOCUS; I need only the
+delivery glue.
 
 **Environment:**
-- FOCUS export name: ocb-focus-monthly
-- Lands in: s3://[YOUR_BUCKET]/ocb/focus/ocb-focus-monthly/data/
-- Partitioned by BILLING_PERIOD=YYYY-MM, gzip/CSV, overwrite versioning
-- OpenChargeback host: [YOUR_OCB_HOST], ingests files from [YOUR_INTAKE_PATH]
+- FOCUS export name: ocb-focus-monthly, in the management account, us-east-1
+- Lands in: s3://[YOUR_BUCKET]/ocb/focus/ocb-focus-monthly/
+- Overwrite versioning, gzip CSV, partitioned BILLING_PERIOD=YYYY-MM
+- Manifest at metadata/BILLING_PERIOD=YYYY-MM/*Manifest.json; its dataFiles
+  list is the set of files to use (the folder can hold empty leftovers)
+- OpenChargeback host: [YOUR_OCB_HOST], intake path [YOUR_INTAKE_PATH]
 
 **What I want:**
-- Pick the month after it closes (prior calendar month), grab that partition's
-  file(s), and place them where OpenChargeback ingests, then run:
-  openchargeback ingest --source aws --period YYYY-MM <path>
-- Delivery method: [cron aws s3 sync  /  S3 event -> Lambda  /  SES email]
+- On the 16th, take the prior month: read the manifest, download the listed
+  files, join them into ONE CSV with ONE header row, then run:
+  openchargeback ingest <that file> --source aws --period YYYY-MM
+- Delivery method: [cron pull  /  S3 event -> Lambda  /  SES email]
 
 **Constraints:**
-- Wait until the billing period is finalized before treating it as the bill
-- Idempotent — re-running the same month must not double-ingest
+- AWS may restate a closed month for two weeks; never import before the 15th
+  (or re-import after it)
+- Idempotent: re-running a month must not double-ingest
 - Log success/failure; alert on failure to [YOUR_ALERT_CHANNEL]
-- Least-privilege IAM (read-only on the export prefix)
+- Least-privilege IAM: s3:ListBucket on the prefix, s3:GetObject under it
 
-Before writing code, ask me clarifying questions about:
-1. Which delivery method (pull via cron vs. push via Lambda vs. SES email)
-2. How OpenChargeback authenticates to S3 (instance role, access keys, profile)
-3. The exact intake path / bucket OpenChargeback reads from
-4. How I want to be alerted on failure
-5. Whether I use "Overwrite" or "Create new file" versioning (affects which
-   object to grab)
+Before writing code, ask me about: delivery method, how the OCB host
+authenticates to S3, the intake path, alerting, and the exact format of
+dataFiles entries in my manifest (full s3:// URIs or keys).
 ```
 
 ### Questions the AI Should Ask You
 
-Be prepared to answer:
-
-| Topic | What to Know |
+| Topic | What to know |
 |-------|--------------|
-| Delivery method | Cron pull, S3-event Lambda push, or SES email — your call |
-| S3 auth | Instance role vs. access keys vs. named profile on the OCB host |
-| Intake location | The path or bucket OpenChargeback actually ingests from |
-| Versioning | Overwrite (one file per month) vs. new-file (multiple) |
-| Timing | How many days after month-end before AWS finalizes for you |
-| Fund/org fall-through | Whether you resolved it via Cost Categories or rely on OCB's review queue |
+| Delivery method | Cron pull, S3-event Lambda push, or SES email |
+| S3 auth | Instance role, access keys, or named profile on the OCB host |
+| Intake location | The path OCB actually ingests from |
+| Versioning | Overwrite (recommended) or create-new |
+| Manifest format | What a `dataFiles` entry looks like in your bucket |
+| Fund/org fall-through | Account tags, Cost Categories, or OCB's review queue |
 
 ### Tips for Working with the AI
 
-1. **Be specific about your environment** — bucket name, prefix, OCB host, intake path.
-2. **Tell it AWS already emits FOCUS** — so it doesn't waste effort writing a converter you don't need.
-3. **Ask it to explain trade-offs** — "Why pull over push for my setup?"
-4. **Request least-privilege IAM** — have it write the minimal S3 read policy for the export prefix.
-5. **Insist on idempotency** — re-running a month must not double-ingest.
-6. **Review before running** — have it explain any line you don't understand.
+1. **Be specific**: bucket, prefix, OCB host, intake path.
+2. **Tell it AWS already emits FOCUS**, so it doesn't write a converter.
+3. **Insist on the manifest**, not a folder sync.
+4. **Insist on one joined file per month** and on idempotency.
+5. **Request least-privilege IAM** for the download.
+6. **Review before running.**
 
 ---
 
 ## Questions?
 
-For questions about AWS tagging, the FOCUS export, or OCB ingestion, contact your Research Computing billing administrator. For the canonical tag list see **[TAG-SPECIFICATION.md](../TAG-SPECIFICATION.md)**; for the FOCUS column reference see **[focus-format.md](../../user-guide/focus-format.md)**.
+For questions about AWS tagging, the FOCUS export, or OCB ingestion, contact your Research Computing billing administrator.  For the canonical tag list see **[TAG-SPECIFICATION.md](../TAG-SPECIFICATION.md)**; for the FOCUS column reference see **[focus-format.md](../../user-guide/focus-format.md)**.
+
+Sources: AWS Data Exports user guide (table dictionaries for FOCUS 1.2 and 1.0, export delivery, manifest, S3 bucket policy, standard export creation), AWS Billing user guide (activating tags, cost allocation tag backfill, AWS-generated tags, account tags), AWS CLI reference (`bcm-data-exports create-export`), the Service Authorization Reference for Data Exports, and AWS What's New posts from November 2025 (FOCUS 1.2 GA) and December 2025 (account tags).  Checked December 2026.

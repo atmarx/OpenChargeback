@@ -4,9 +4,12 @@ import csv
 import gzip
 import importlib.util
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -16,6 +19,7 @@ def _load() -> ModuleType:
     spec = importlib.util.spec_from_file_location("focus_tag_report", path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses resolve annotations through sys.modules
     spec.loader.exec_module(mod)
     return mod
 
@@ -82,3 +86,63 @@ def test_no_pre_flip_usage_is_not_a_verdict(tmp_path, capsys):
     _write(tmp_path / "s", {"2027-01-08": AFTER})
     assert ftr.report([tmp_path / "s"], RG, datetime(2027, 1, 7, tzinfo=UTC)) == 1
     assert "Nothing to judge yet" in capsys.readouterr().out
+
+
+# --- AWS shape: hourly rows, matched by resource id, one key ------------------
+
+VOL = "arn:aws:ec2:us-east-1:111122223333:volume/vol-0abc"
+
+
+def _write_aws(folder: Path, hours: dict[str, str]) -> None:
+    """Hourly rows for one volume.  `hours` maps ISO hour -> raw Tags cell."""
+    folder.mkdir(parents=True)
+    with gzip.open(folder / "ocb-tagtest-00001.csv.gz", "wt", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["ChargePeriodStart", "ResourceId", "Tags"])
+        w.writeheader()
+        for hour, tags in hours.items():
+            w.writerow({"ChargePeriodStart": hour, "ResourceId": VOL, "Tags": tags})
+        w.writerow({"ChargePeriodStart": "2027-01-05T01:00:00Z", "ResourceId": "vol-other",
+                    "Tags": json.dumps({"ocb_test_direct": "after"})})
+
+
+def test_resource_id_and_keys_fold_hourly_rows_into_days(tmp_path, capsys):
+    a = json.dumps({"ocb_test_direct": "before"})
+    b = json.dumps({"ocb_test_direct": "after"})
+    _write_aws(tmp_path / "s", {"2027-01-05T00:00:00Z": a, "2027-01-05T13:00:00Z": a,
+                                "2027-01-08T02:00:00Z": b})
+    snap = ftr.load(tmp_path / "s", None, resource_ids=["VOL-0ABC"], keys=("ocb_test_direct",))
+    assert snap == {("2027-01-05", "vol-0abc"): {"ocb_test_direct": {"before"}},
+                    ("2027-01-08", "vol-0abc"): {"ocb_test_direct": {"after"}}}
+    flip = datetime(2027, 1, 7, tzinfo=UTC)
+    assert ftr.report([tmp_path / "s"], None, flip, keys=("ocb_test_direct",),
+                      resource_ids=["vol-0abc"]) == 0
+    out = capsys.readouterr().out
+    assert "ocb_test_direct  POINT-IN-TIME" in out
+    assert "3 matched rows, 0 empty, 0 not JSON" in out
+
+
+def test_diagnostics_catch_a_tags_cell_ocb_cannot_read(tmp_path, capsys):
+    _write_aws(tmp_path / "s", {"2027-01-05T00:00:00Z": "{ocb_test_direct=before}",
+                                "2027-01-05T01:00:00Z": ""})
+    snap, diag = ftr.load_with_diagnostics(tmp_path / "s", None, ["vol-0abc"], ("ocb_test_direct",))
+    assert (diag.rows, diag.empty_cells, diag.unparsed_cells) == (2, 1, 1)
+    assert diag.unparsed_sample == "{ocb_test_direct=before}"
+    ftr.report([tmp_path / "s"], None, datetime(2027, 1, 7, tzinfo=UTC),
+               keys=("ocb_test_direct",), resource_ids=["vol-0abc"])
+    out = capsys.readouterr().out
+    assert "EVERY non-empty Tags cell failed to parse" in out
+    assert "ABSENT" in out
+
+
+def test_diagnostics_name_a_prefixed_key(tmp_path, capsys):
+    _write_aws(tmp_path / "s", {"2027-01-05T00:00:00Z": json.dumps({"user:ocb_test_direct": "before"})})
+    _, diag = ftr.load_with_diagnostics(tmp_path / "s", None, ["vol-0abc"], ("ocb_test_direct",))
+    assert diag.prefixed_keys == {"user:ocb_test_direct": 1}
+    ftr.report([tmp_path / "s"], None, datetime(2027, 1, 7, tzinfo=UTC),
+               keys=("ocb_test_direct",), resource_ids=["vol-0abc"])
+    assert "Prefixed key 'user:ocb_test_direct' on 1 row(s)" in capsys.readouterr().out
+
+
+def test_main_needs_a_filter(tmp_path):
+    with pytest.raises(SystemExit):
+        ftr.main(["--flip", "2027-01-07T00:00:00Z", str(tmp_path)])
