@@ -152,11 +152,18 @@ Turn it on at the EA enrollment, MCA billing profile, or subscription scope:
 Cost Management → Settings → *Tag inheritance*.  Three behaviors matter for
 chargeback:
 
-- **It rewrites the current month.**  A tag change reaches the current month's
-  usage records in about 8–24 hours.  Change `fund_org` on the 15th and the
-  *whole* month exports under the new value.  Make funding switches on the
-  1st.  Past months aren't refreshed, so a closed month keeps the value it
-  closed with.
+- **A mid-month change probably rewrites the whole month.**  Microsoft says
+  "any update to the setting or the tags being inherited takes effect for the
+  current month," in 8–24 hours.  Its one worked example is turning
+  inheritance on: records are "updated from October 1 using the tags that
+  existed on October 20."  The docs don't say outright that a *changed* value
+  is re-applied back to the 1st, but that's the natural reading, and we
+  haven't tested it.  Plain resource tags behave differently: they're
+  "only included in usage data while the tag is applied to the resource," so
+  earlier usage keeps the old value.  Either way, make funding switches on
+  the 1st, and both readings agree.  To settle it for your tenant, change a
+  test RG's tag mid-month and check the pre-change daily rows in the next
+  day's export.
 - **Resource tags win by default.**  A stale `fund_org` left on one resource
   overrides the RG's value for that resource's rows.  Either turn on "use the
   subscription/resource group tag" (`preferContainerTags`), or don't put
