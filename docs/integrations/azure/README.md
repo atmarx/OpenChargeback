@@ -11,7 +11,10 @@ Before configuring anything, review these:
 1. **[Tagging Your Resources (with Fall-Through)](#tagging-your-resources-with-fall-through)** — How attribution tags get onto your charges, and how a college-level default can fall through to a research group's override
 2. **[Exporting the Monthly FOCUS Report](#exporting-the-monthly-focus-report)** — The Cost Management export that produces the file OpenChargeback reads
 3. **[Delivering the Export to OpenChargeback](#delivering-the-export-to-openchargeback)** — Options for getting the file from Azure Storage to OCB
-4. **[Using AI Assistance](#using-ai-assistance-for-implementation)** — How to use this doc with Copilot to generate any automation glue
+4. **[Permissions by task](#permissions-by-task)** — Which role each step needs (Owner isn't enough to download the files)
+5. **[Using AI Assistance](#using-ai-assistance-for-implementation)** — How to use this doc with Copilot to generate any automation glue
+
+If you need to know what a mid-month tag change does to past usage in your tenant, run the [tag-behavior test](tag-behavior-test.md).  Microsoft doesn't document it.
 
 Everything else is reference material for edge cases and troubleshooting.
 
@@ -27,7 +30,21 @@ Everything else is reference material for edge cases and troubleshooting.
 
 **No preprocessor needed.** Azure's FOCUS export already matches the columns OCB expects (`BilledCost`, `ListCost`, `ContractedCost`, `EffectiveCost`, `ResourceId`, `ResourceName`, `ServiceName`, `Tags`, the billing/charge period columns, and more). You point OCB at the file and ingest.
 
-> **Account types matter.** FOCUS exports are available for **Enterprise Agreement (EA)**, **Microsoft Customer Agreement (MCA)**, and **Microsoft Partner Agreement (MPA)** accounts. Pay-as-you-go (MOSP) subscriptions don't support FOCUS exports. If you're on a university EA or MCA — which almost every institution is — you're fine.
+> **Account types matter.**  Check each subscription, not just the institution's main agreement.  Universities often have an EA or MCA plus a few pay-as-you-go, sponsorship, or credit subscriptions on the side.
+
+| Account / offer type | FOCUS export | Tag inheritance |
+|---|---|---|
+| Enterprise Agreement (EA) | Yes (enrollment, department, account, subscription, RG) | Yes |
+| Microsoft Customer Agreement (MCA), including MCA bought through the Azure website or a partner | Yes | Yes (billing profile or subscription) |
+| Microsoft Partner Agreement (MPA) | Yes (customer, subscription, RG) | Yes, for Azure plan subscriptions |
+| Pay-as-you-go on the legacy MOSP agreement | No: "Azure MOSP billing scopes and subscriptions don't support FOCUS datasets" | Not listed, so assume no |
+| Azure Sponsorship, Azure for Students / Starter, classic CSP | No.  These offers aren't supported by Cost Management at all, so there's no export of any kind | No |
+
+Research credits usually arrive as a Sponsorship offer, so they're invisible to this pipeline.  Cost Management also notes that "costs shown don't include free and prepaid credits."
+
+**A subscription that can't export FOCUS** has two options:
+- **Move it under the EA or MCA.**  This is the clean path.
+- **Export ActualCost or AmortizedCost and convert it.**  The FinOps toolkit's [FOCUS conversion guide](https://github.com/microsoft/finops-toolkit/blob/dev/docs-mslearn/focus/convert.md) maps the legacy columns: `ChargePeriodStart` = `Date`, `ChargePeriodEnd` = `Date` plus one day, and `Tags` wrapped in `{` `}` if the braces are missing.  That's a preprocessor, so it's no longer a zero-code integration.  It also means no tag inheritance: the tags have to be on the resources themselves.  Whether a MOSP subscription can create even a non-FOCUS export isn't clear from the exports tutorial.  Not documented, test it.
 
 ---
 
@@ -65,7 +82,7 @@ tag_mapping:
 
 ### Mechanism 1: Tag Inheritance (the fall-through engine)
 
-Azure Cost Management has a setting called **Tag inheritance**. When enabled, it copies **subscription and resource-group tags onto each child resource's usage records** — the billing rows — so a resource doesn't need its own copy of every tag to be attributed correctly.
+Azure Cost Management has a setting called **Tag inheritance**. When enabled, it copies **subscription and resource-group tags onto each child resource's usage records** — the billing rows — so a resource doesn't need its own copy of every tag to be attributed correctly.  On MCA it also carries **billing profile and invoice section** tags down.
 
 This is exactly the fall-through model you want, and the precedence rule is the key fact:
 
@@ -77,8 +94,10 @@ That's fall-through. The college sets `fund_org=COLLEGE-OF-SCIENCE-GENERAL` on t
 
 - **Inherited tags are applied to the usage records, not to the resources themselves.** The resources stay untouched; only the billing data gets the tag. That's perfect for chargeback — it means you can attribute charges without modifying anyone's infrastructure.
 - The default precedence (resource tag wins) is what you want for fall-through. Azure *does* let you flip it so the inherited tag overrides the resource tag — the option is named **"Use the subscription or resource group tag"** (EA) or **"Use the inherited tag"** (MCA). **Leave it at the default** unless you specifically want the college to override the research groups.
-- When a subscription tag and a resource-group tag both exist with the same key, and you've flipped to inherited-wins, the **subscription** tag is used.
-- After you enable or change tag inheritance, it takes roughly **8–24 hours** to apply, and it applies to the **current month from the 1st** using the tags as they exist when the setting runs.
+- If you flip to inherited-wins, the **highest** scope wins, not the nearest.  On EA, when a subscription tag and a resource-group tag share a key, the **subscription** tag is used.  On MCA, "billing profile is the highest scope, followed by invoice sections, subscriptions and resource groups."  So inherited-wins lets a college default on the subscription override every research group's RG.  That's why the default is right for fall-through.
+- After you enable or change the setting, it takes roughly **8–24 hours** to apply.  Microsoft says "any update to the setting or the tags being inherited takes effect for the current month."  The one worked example is for *enabling* it: records are "updated from October 1 using the tags that existed on October 20."  Whether a *changed* tag value is re-applied back to the 1st isn't documented.  Not documented, test it: see the [tag-behavior test](tag-behavior-test.md).  Past months are never re-tagged.
+- **Tag key case:**  Azure treats tag keys as case-insensitive, but inheritance matches them case-sensitively ([finops-toolkit #1430](https://github.com/microsoft/finops-toolkit/issues/1430)).  So one row can carry both `Fund_Org` (from the resource) and `fund_org` (from its RG).  OpenChargeback treats case variants that agree as one tag.  Variants that disagree are left unset, so review flags the row instead of OCB picking a fund.  Pick one spelling institution-wide.
+- **Budgets:**  "You can create Budgets with filters on the inherited tags, 24 hours after enabling tag inheritance."  If a tag change does re-tag the current month, a budget filtered on that tag would jump when the tag changes (inference, untested).
 
 **How to turn it on** (Azure portal):
 
@@ -86,18 +105,21 @@ That's fall-through. The college sets `fund_org=COLLEGE-OF-SCIENCE-GENERAL` on t
 2. Select your scope: **EA billing account**, **MCA billing profile**, or a **subscription**.
 3. Left menu → **Settings** → **Configuration** (billing account) or **Manage subscription** / **Manage billing profile**.
 4. Under **Tag inheritance**, select **Edit**.
-5. Check **Automatically apply subscription and resource group tags to new data**.
+5. Check **Automatically apply subscription and resource group tags to new data** (EA), or **Automatically apply billing, subscription and resource group tags to new usage data** (MCA).
 6. Leave the precedence option at the default (resource tag wins) for fall-through.
 
-> **Permissions:** You need **Cost Management Contributor** on a subscription, **Enterprise Administrator** on an EA billing account, or **Billing profile contributor** on an MCA billing profile to edit this setting.
+> **Permissions:** You need **Cost Management Contributor** on a subscription, **Enterprise Administrator** on an EA billing account, or **Billing profile contributor** on an MCA billing profile to edit this setting.  To only view it: **Cost Management Reader**, **Enterprise Administrator (read only)**, or **Billing profile reader**.
 
 ### Mechanism 2: Azure Policy (require and/or auto-apply tags)
 
 Tag inheritance handles fall-through *in the billing data*. **Azure Policy** is how you make sure the tags actually exist in the first place — either by **requiring** them, or by **auto-applying** them. You choose the enforcement posture; here are the sane options.
 
-**Option A — Require tags (deny or audit).** Block (or just flag) any resource or resource group created without `pi_email` and `fund_org`. There are built-in policy definitions for "Require a tag on resources" and "Require a tag on resource groups." Use the **`deny`** effect for hard enforcement (no tag, no resource) or **`audit`** for a softer posture (resource is created, but shows as non-compliant). The Tag Specification already includes a sample deny policy — see [TAG-SPECIFICATION.md → Azure](../TAG-SPECIFICATION.md#azure).
+**Option A — Require tags (deny or audit).** Block (or just flag) any resource or resource group created without `pi_email` and `fund_org`. The built-in definitions "Require a tag on resources" and "Require a tag on resource groups" hard-code the **`deny`** effect (no tag, no resource).  For a softer **`audit`** posture (the resource is created but shows as non-compliant), make a custom copy with the effect changed.  The Tag Specification has a sample — see [TAG-SPECIFICATION.md → Azure](../TAG-SPECIFICATION.md#azure).
 
-**Option B — Auto-apply / inherit tags (modify).** Use the **`modify`** effect with `addOrReplace` (or `add`) to stamp a tag onto resources that are missing it, inheriting the value from the parent resource group or subscription. There are built-in definitions like "Inherit a tag from the resource group" and "Inherit a tag from the subscription." Pair this with a **remediation task** to backfill existing resources. This makes the tags real on the resources, which complements (and can substitute for) Cost Management tag inheritance.
+**Option B — Auto-apply tags (modify).** The **`modify`** effect stamps a tag onto a resource or resource group.  Two families of built-ins matter here, and they behave very differently for chargeback:
+
+- **"Add a tag to resource groups"** (add if missing) puts a default on the *resource group*.  Combined with Cost Management tag inheritance, this is the fall-through you want: the RG carries the value, its resources inherit it on their usage rows, and a research group can still set its own value on its RG.
+- **"Inherit a tag from the resource group"** / **"...from the subscription"** copy the value onto each *resource*.  Be careful with these.  A modify policy only fires "when any resource is created or updated."  If the RG's value changes later, the copies on existing resources stay stale until a **remediation task** runs.  And because they're now resource tags, they **beat** the inherited value under the default precedence.  If your automation changes RG tags (a new fund, a new encumbrance), stamped copies quietly keep billing the old one.  Prefer Cost Management inheritance from the RG over copying tags onto resources.
 
 **You choose the scope** Azure Policy is assigned at. This is where the college-vs-research-group hierarchy lives:
 
@@ -110,8 +132,10 @@ Tag inheritance handles fall-through *in the billing data*. **Azure Policy** is 
 
 A common institutional setup:
 
-- **At the management group or subscription** (college level): a `modify`/inherit policy sets `fund_org` to the college's general fund-org, plus a `deny`-or-`audit` policy requiring `pi_email`.
-- **At the research group's resource group**: the group sets their own `fund_org` and `pi_email`. Because resource/RG tags win by default, their values override the college default for their charges — fall-through achieved.
+- **At the management group or subscription** (college level): an **"Add a tag to resource groups"** policy gives every new RG `fund_org` = the college's general fund-org *if the RG doesn't already have one*, plus a `deny`-or-`audit` policy requiring `pi_email` on RGs.
+- **At the research group's resource group**: the group replaces `fund_org` with their own value on their RG.  The add-if-missing policy leaves it alone, and tag inheritance carries the RG's value to every resource in it.  Fall-through achieved, with nothing stamped on resources.
+
+> **Don't** use an inherit-to-resources policy for the college default.  It writes the college value onto each resource as a resource tag, resource tags beat inherited RG tags, and the research group's RG value never takes effect.
 
 > **There is no single "right" enforcement level.** Start soft (`audit` + inheritance) so nothing breaks, watch the OCB review queue for unattributed charges, then tighten to `deny` on the tags you can't live without. OCB itself uses **soft enforcement** — charges with missing tags are flagged for review, not dropped — so you have a safety net either way.
 
@@ -120,7 +144,7 @@ A common institutional setup:
 If you're not ready for Policy yet, you can set the fall-through defaults by hand on a resource group, and tag inheritance will carry them down:
 
 ```bash
-# Conceptual example — college sets the fall-through default on a resource group
+# Conceptual example — a research group sets its own values on its resource group
 az group create \
   --name rg-climate-research \
   --location eastus \
@@ -129,10 +153,10 @@ az group create \
     fund_org=BIOLOGY-GRANTS-2025 \
     project_id=climate-modeling \
     cost_center=CC-12345 \
-    end_date=2026-06-30
+    end_date=2027-06-30
 ```
 
-Any resource in that group that doesn't set its own `fund_org` inherits `BIOLOGY-GRANTS-2025` on its usage records. A resource that *does* set `fund_org=NSF-ATM-2024` overrides it for its own charges.
+Any resource in that group that doesn't set its own `fund_org` inherits `BIOLOGY-GRANTS-2025` on its usage records. A resource that *does* set `fund_org=NSF-ATM-2024` overrides it for its own charges.  That works, but every resource-level tag is one more place a value can go stale when funding changes.  Keep chargeback tags on RGs unless a resource really is funded differently.
 
 ---
 
@@ -149,15 +173,21 @@ Once tags are flowing, set up the export. This is the file OpenChargeback reads.
 4. On the **Basics** tab, pick a template or choose **Create your own export**.
 5. Set **Type of data** to **Cost and usage details (FOCUS)**.
 6. Set **Dataset version** — see [Which FOCUS version](#which-focus-version) below.
-7. Set **Frequency** to **Monthly export of last month's costs** (or **...last billing month's costs** for EA/MCA, which aligns to the invoice). This runs once a month and gives you the finalized prior month.
+7. Set **Frequency** to **Monthly export of last month's costs** (or **...last billing month's costs** for EA/MCA).  This runs once a month for the prior month.  The current docs don't say which day the monthly run happens, and "charges can change until the fifth day after your current billing period ends."  So don't treat a run on the 1st or 2nd as final.  When you're unsure, re-export the month after the 5th.
 8. On the **Destination** tab:
    - **Storage type**: Azure blob storage (default).
    - Choose the **storage account**, **container**, and **directory** the file lands in. Note these down — you'll point your delivery automation here.
    - **Format**: **CSV**. (Parquet is also offered; OCB ingests CSV.)
    - **Compression**: **None** for the simplest path, or **Gzip** if you want smaller files and your delivery step can unzip.
-9. **Review + create.** New exports are enabled by default. The first run can take up to 24 hours.
+9. **Review + create.** New exports are enabled by default. The first run can take up to 24 hours.  The portal turns on **overwrite** by default.  REST doesn't; see [Overwrite](#overwrite-and-why-it-matters).
 
-> **Permissions:** **Owner** or **Contributor** on the scope to create exports. Writing to a storage account behind a firewall needs extra rights at creation time — see the [export tutorial](https://learn.microsoft.com/azure/cost-management-billing/costs/tutorial-improved-exports).
+> **Permissions:** see [Permissions by task](#permissions-by-task).  In short: **Owner** can manage any export on the scope, **Contributor** their own.  The least-privilege path is **Cost Management Contributor** on the scope plus **Storage Account Contributor** on the storage account's RG.  Billing scopes (EA enrollment, MCA billing profile) use billing roles instead.
+
+**Timing facts worth knowing:**
+- A new subscription can take up to 48 hours before Cost Management works for it.
+- After a run starts, "your data should be available within 4 hours."  Schedules are in UTC, and the API doesn't convert from local time.
+- **Days 1–5 are special.**  A daily export runs twice a day for the first five days of the month: the extra run refreshes the *prior* month to match the invoice, and it isn't shown in run history.  A daily export created on days 1–5 won't produce the prior month.
+- The portal can backfill 13 months, one at a time.  The Execute API can reach back up to 7 years.
 
 ### Where the file lands
 
@@ -165,14 +195,25 @@ Azure writes to a predictable path inside your container:
 
 ```
 {container}/{directory}/{ExportName}/{YYYYMMDD-YYYYMMDD}/{RunID}/
-    part_0_0001.csv      ← the data (may be split into part_0_0002.csv, etc.)
-    _manifest.json       ← lists every partition file for that run
+    part0.csv            ← the data (example name; may be split into several parts)
+    manifest.json        ← lists every data file for that run
 ```
 
-Two things to know:
+What to know:
 
-- **File partitioning is always on and can't be disabled.** Large months get split into multiple `part_*.csv` files. Each partition has its own header row. To process a full month, read **every** partition listed in `_manifest.json` — don't hardcode `part_0_0001.csv`.
-- For **monthly last-month exports**, each month lands in its own dated folder (e.g. `[20260501-20260531]`), so months don't clobber each other.
+- **Find files through `manifest.json`, never by name or path depth.**  Microsoft: "Avoid hardcoding or guessing partition names, as file naming conventions may change."  The manifest's `blobs[]` array lists every data file as `{blobName, byteCount, dataRowCount}`, with `blobName` relative to the container.  It also carries `exportConfig` (including `dataVersion`) and `runInfo` (run ID, start and end dates).  The FinOps toolkit's code also expects an extra timestamp folder before the RunID in some layouts, so don't depend on path depth either.  `_manifest.json` is the **legacy** name from older exports.
+- **Partitioning** can't be turned off in the portal; the REST API has a `partitionData` flag.  Each uncompressed file is kept under 1 GB, "each file partition has headers," and Gzip files end in `.csv.gz`.
+- For **monthly last-month exports**, each month lands in its own dated folder (e.g. `20260501-20260531`), so months don't clobber each other.
+
+#### Overwrite, and why it matters
+
+Each run of a **daily month-to-date** export is a full snapshot of the month so far, not just one day.
+- **With overwrite:** "You see only one RunID within the month folder, representing the latest run."
+- **Without overwrite:** you get one RunID folder per run, about 30 per month.
+
+The portal defaults to overwrite.  **The REST API defaults to `CreateNewReport`**, so set `dataOverwriteBehavior` explicitly.
+
+Either way, **ingest only the newest run for a month.**  OpenChargeback upserts each charge on its identity (period, source, resource, charge day, charge category, SKU).  So re-importing a later snapshot of the same month updates rows rather than adding them.  But a row that disappeared from the newer run stays in OCB.  A naive script that concatenates every run's files *would* double-count before OCB ever saw it.  And two exports at overlapping scopes (a billing account and one of its subscriptions) **do** double-count if you ingest them under different `--source` names.
 
 ### Which FOCUS version
 
@@ -185,7 +226,7 @@ Azure lets you pick the FOCUS dataset version when you create the export. As of 
 | **1.0r2** | **Recommended stable.** Same as 1.0 but date columns include seconds (`2026-05-01T00:00:00Z`) to match the FOCUS 1.0 spec exactly. |
 | **1.2-preview** | Newest. Adds columns (capacity reservations, richer SKU price details, etc.). Use if you want the latest schema and can tolerate a preview. |
 
-**Recommendation:** use **1.0r2** for a stable production feed, or **1.2-preview** if you want the newest schema. OpenChargeback only needs a small subset of columns (cost columns + `Tags`), so any 1.0+ version works. Pin one version and stay on it so your pipeline is predictable.
+**Recommendation:** use **1.0r2** for a stable production feed, or **1.2-preview** if you want the newest schema. OpenChargeback only needs a small subset of columns (cost columns + `Tags`), so any 1.0+ version works. Pin one version and stay on it so your pipeline is predictable.  Over REST, pin it explicitly: if `dataVersion` is omitted, "the export will default to latest data version," which silently changes your schema when Microsoft ships a new one.
 
 For the OCB-side column reference, see the [FOCUS File Format guide](../../user-guide/focus-format.md).
 
@@ -199,20 +240,138 @@ BillingPeriodStart,BillingPeriodEnd,ChargePeriodStart,ChargePeriodEnd,ServiceNam
 2026-05-01T00:00:00Z,2026-06-01T00:00:00Z,2026-05-14T00:00:00Z,2026-05-15T00:00:00Z,Storage,climatedata,/subscriptions/.../climatedata,8.5000,8.5000,8.5000,8.5000,USD,"{""pi_email"":""martinez.sofia@example.edu"",""fund_org"":""NSF-ATM-2024"",""project_id"":""climate-modeling""}"
 ```
 
-Notice the `Tags` column is JSON, and the two rows carry **different** `fund_org` values — the second resource set its own override, the first inherited the college default. That's the fall-through showing up in the actual billing data.
+Notice the `Tags` column is JSON, and the two rows carry **different** `fund_org` values.  The first row inherited `BIOLOGY-GRANTS-2025` from its resource group (`rg-climate-research`, above).  The second resource set its own `fund_org=NSF-ATM-2024`, which overrides the RG for its charges.  That's the fall-through showing up in the actual billing data.  `x_ResourceGroupName` (trimmed here) names the RG on every row.
 
-### Discount transparency comes for free
+### Discount columns: useful, with caveats
 
-OCB shows PIs both a list price and a billed price. Azure's FOCUS file populates the cost columns for you, so you don't compute anything:
+OCB shows PIs both a list price and a billed price. Azure's FOCUS file populates the cost columns for you, so you don't compute anything — but read the caveats below the table:
 
 | OCB concept | Azure FOCUS column |
 |-------------|--------------------|
 | List / retail price | `ListCost` |
 | Contracted (EA/MCA negotiated) price | `ContractedCost` |
 | Amount actually billed | `BilledCost` |
-| Cost after credits/amortization | `EffectiveCost` |
+| Cost with commitment purchases amortized | `EffectiveCost` |
 
-If your institution subsidizes Azure spend for researchers, the difference between `ListCost` and `BilledCost` is the subsidy — and OCB will show it on the statement automatically. No work on your end.
+Caveats:
+- **`EffectiveCost` amortizes; it doesn't subtract credits.**  Cost Management's numbers "don't include free and prepaid credits."
+- **`ListCost` − `BilledCost` is Microsoft's discount to your institution**, from EA/MCA pricing and commitments.  It isn't an institutional subsidy to the researcher.  Label it that way on statements.
+- **These columns aren't always complete.**  The FinOps toolkit has to "populate missing `ListCost`" and `ContractedCost` values, and "fix `ContractedCost` … due to a bug in Cost Management."  Spot-check before you put list-price savings in front of PIs.
+- **Reservation usage rows** carry `BilledCost` = 0.  The purchase is billed separately; `EffectiveCost` spreads it over the usage.
+
+### Creating the export with REST
+
+The portal is fine for one export.  To script it (or to manage many subscriptions), use the REST API.  The `az costmanagement export create` CLI only knows `ActualCost`, `AmortizedCost`, and `Usage`.  It can't create a FOCUS export, so call REST through `az rest`.  `FocusCost` needs api-version **2025-03-01** or later; the examples use **2026-06-01**.
+
+**1. Register the exports provider** on the storage account's subscription, once.  The portal does this for you; the API "may need to register the subscription explicitly":
+
+```bash
+az provider register --namespace Microsoft.CostManagementExports --wait
+```
+
+**2. Create the export.**  A daily month-to-date export (for watching the month as it goes):
+
+```bash
+az rest --method put \
+  --url "https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/exports/ocb-focus-daily?api-version=2026-06-01" \
+  --body @ocb-focus-daily.json
+```
+
+```json
+{
+  "identity": { "type": "SystemAssigned" },
+  "location": "global",
+  "properties": {
+    "exportDescription": "OCB FOCUS daily MTD",
+    "schedule": {
+      "status": "Active",
+      "recurrence": "Daily",
+      "recurrencePeriod": { "from": "2026-12-18T00:00:00Z", "to": "2031-12-31T00:00:00Z" }
+    },
+    "format": "Csv",
+    "compressionMode": "none",
+    "partitionData": true,
+    "dataOverwriteBehavior": "OverwritePreviousReport",
+    "deliveryInfo": {
+      "destination": {
+        "type": "AzureBlob",
+        "resourceId": "/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{sa}",
+        "container": "cost-exports",
+        "rootFolderPath": "ocb/focus"
+      }
+    },
+    "definition": {
+      "type": "FocusCost",
+      "timeframe": "MonthToDate",
+      "dataSet": { "granularity": "Daily", "configuration": { "dataVersion": "1.0r2" } }
+    }
+  }
+}
+```
+
+The monthly last-month export OCB ingests is the same body with name `ocb-focus-monthly`, `"recurrence": "Monthly"`, and `"timeframe": "TheLastMonth"` (or `"TheLastBillingMonth"` to follow the invoice period).
+
+Notes from the API spec:
+- `recurrencePeriod.from` must be in the future.
+- `location` can only be set at creation.  `"global"` is the FinOps toolkit's default.
+- Compression values are lowercase: `gzip`, `snappy`, `none`.
+- `dataOverwriteBehavior` defaults to `CreateNewReport` over REST.  Set it.
+- Pin `dataVersion`.  Omitted, it floats to the newest.
+- An update needs the export's current eTag: "Update operation requires latest eTag to be set in the request."
+
+**3. Give the export's identity write access.**  The portal assigns this for you; over REST you do it yourself.  Grant **Storage Blob Data Contributor** to the export's `identity.principalId`, on the container (or the account, if the container doesn't exist yet):
+
+```bash
+PRINCIPAL=$(az rest --method get \
+  --url "https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/exports/ocb-focus-daily?api-version=2026-06-01" \
+  --query identity.principalId -o tsv)
+az role assignment create --assignee-object-id "$PRINCIPAL" --assignee-principal-type ServicePrincipal \
+  --role "Storage Blob Data Contributor" \
+  --scope "/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{sa}/blobServices/default/containers/cost-exports"
+```
+
+Without an identity, runs use the creator's own permissions, every time.  The FinOps toolkit's dev-branch docs (not yet on Learn) report that such exports fail with `AccessToStorageAccountDenied` once that person leaves or their PIM role lapses.
+
+**4. Run it now** (optional; "Queues an unplanned export to run at the next available moment").  The body can carry a `timePeriod` of up to one calendar month:
+
+```bash
+az rest --method post \
+  --url "https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/exports/ocb-focus-daily/run?api-version=2026-06-01"
+```
+
+At MCA billing scopes, the FinOps toolkit's dev-branch docs report that a run call made through a managed identity is rejected (`RBACAccessDenied`).  Not documented on Learn, test it.
+
+**Tag inheritance over REST.**  Read it with a GET, change it with a PUT, at a subscription, billing account, or billing profile scope:
+
+```bash
+URL="https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/settings/taginheritance?api-version=2026-06-01"
+az rest --method get --url "$URL"
+az rest --method put --url "$URL" --body '{"kind":"taginheritance","properties":{"preferContainerTags":false}}'
+```
+
+What the GET returns while inheritance is off (probably a 404), and whether DELETE is how you turn it off, isn't documented.  Not documented, test it.
+
+### Storage account requirements
+
+- A storage account "configured for blob or file storage."  Don't point an export at a container that's an object-replication destination.
+- **Behind a firewall:**
+  - Enable "Allow trusted Azure services access."  It's enabled automatically when you create an export against an existing account.
+  - "The storage account configuration must have the Permitted scope for copy operations (preview) option set to From any storage account."
+  - Firewalls aren't supported for cross-tenant exports.
+- Creating an export against a firewalled account needs **Owner** on the storage account, or a custom role with `Microsoft.Authorization/roleAssignments/write` and `Microsoft.Authorization/permissions/read`.  Updating or deleting an export that removes its identity's role needs `roleAssignments/delete`.
+
+### Permissions by task
+
+| Task | Role | Notes |
+|---|---|---|
+| Create, modify, delete exports (subscription scope) | **Owner** (any export), **Contributor** (their own), or least privilege: **Cost Management Contributor** on the scope + **Storage Account Contributor** on the storage RG | Billing scopes use billing roles (EA Enterprise Administrator, MCA billing profile roles) |
+| Read cost data | **Cost Management Reader** (or Contributor) on the subscription | On EA, account owners also need the "AO view charges" setting on |
+| View tag inheritance | **Cost Management Reader** (subscription), **Enterprise Administrator (read only)** (EA), **Billing profile reader** (MCA) | |
+| Edit tag inheritance | **Cost Management Contributor** (subscription), **Enterprise Administrator** (EA), **Billing profile contributor** (MCA) | Affects the current month for everything at that scope |
+| Grant the export's identity storage access | `Microsoft.Authorization/roleAssignments/write` on the storage account (for example, Owner) | The portal does this as part of creation |
+| Download the export files | **Storage Blob Data Reader** on the account or container | **Owner and Contributor don't include blob data access.**  Downloads with `--auth-mode login` need a data role even for an Owner |
+
+> **Don't stack scopes.**  An export at the EA billing account and another at one of its subscriptions both contain that subscription's rows.  Ingest one or the other.
 
 ---
 
@@ -220,25 +379,38 @@ If your institution subsidizes Azure spend for researchers, the difference betwe
 
 The export lands in an Azure Storage blob container. Getting it to OpenChargeback is the last step. **This is your org's choice** — here are three sane patterns, from least to most automated. Pick one.
 
-> The front door is the blob container path you configured above:
-> `{container}/{directory}/{ExportName}/{YYYYMMDD-YYYYMMDD}/{RunID}/`. Every option below starts there.
+> The front door is the blob container path you configured above.  Every option below starts by reading the newest `manifest.json` for the month and fetching exactly the files in its `blobs[]` list.
 
-### Option A — Pull on a schedule (cron + azcopy)
+### Option A — Pull on a schedule (cron + az CLI)
 
-Run a small monthly cron job on the host where OCB lives. It copies the newest run's CSV(s) down and ingests them.
+Run a small monthly cron job on the host where OCB lives.  It finds the newest manifest for the month, downloads exactly the files it lists, and ingests them.  A recursive `*.csv` copy is the wrong tool here.  It pulls every month and every run (duplicates, if overwrite is off), and it misses `.csv.gz` files.
 
 ```bash
-# Conceptual example — monthly pull, runs after Azure's monthly export completes
-# Find the most recent dated folder and sync just its CSVs locally
-azcopy copy \
-  "https://[YOUR_STORAGE_ACCOUNT].blob.core.windows.net/[CONTAINER]/[DIR]/[EXPORT_NAME]?[SAS_TOKEN]" \
-  "/var/openchargeback/inbox/azure/" \
-  --recursive --include-pattern "*.csv"
+# Conceptual example — monthly pull for May 2026, run after the 5th of June
+ACCOUNT=[YOUR_STORAGE_ACCOUNT]; CONTAINER=[CONTAINER]
+PREFIX="[DIR]/[EXPORT_NAME]/20260501-20260531/"
+INBOX=/var/openchargeback/inbox/azure/2026-05; mkdir -p "$INBOX"
 
-openchargeback ingest /var/openchargeback/inbox/azure/ --period 2026-05 --dry-run
+# Newest run's manifest (ends_with also matches the legacy _manifest.json)
+MANIFEST=$(az storage blob list --auth-mode login --account-name "$ACCOUNT" -c "$CONTAINER" \
+  --prefix "$PREFIX" --query "[?ends_with(name, 'manifest.json')].[properties.lastModified, name]" \
+  -o tsv | sort | tail -n1 | cut -f2)
+az storage blob download --auth-mode login --account-name "$ACCOUNT" -c "$CONTAINER" \
+  -n "$MANIFEST" -f "$INBOX/manifest.json"
+
+# Exactly the data files that run produced
+jq -r '.blobs[].blobName' "$INBOX/manifest.json" | while read -r BLOB; do
+  az storage blob download --auth-mode login --account-name "$ACCOUNT" -c "$CONTAINER" \
+    -n "$BLOB" -f "$INBOX/$(basename "$BLOB")"
+done
+gunzip -f "$INBOX"/*.gz 2>/dev/null || true   # if you chose Gzip
+
+for F in "$INBOX"/*.csv; do
+  openchargeback ingest "$F" --source azure --period 2026-05 --dry-run
+done
 ```
 
-Authenticate with a **SAS token** scoped to that container, or a **managed identity / service principal** if OCB runs in Azure. Simple, transparent, easy to debug.
+`ingest` takes one file at a time, so loop over the partitions.  Drop `--dry-run` once the summary looks right.  Authenticate with `--auth-mode login` as a user, managed identity, or service principal that holds **Storage Blob Data Reader** on the account, or use a **SAS token** scoped to the container.  Simple, transparent, easy to debug.
 
 ### Option B — Push from Azure (Logic App or Function on blob-created)
 
@@ -258,7 +430,7 @@ Lowest-tech: a Logic App (or even a scheduled script) emails the monthly CSV to 
 Whatever you choose, the OCB side is always the same:
 
 ```bash
-openchargeback ingest /path/to/azure_focus_2026-05.csv --period 2026-05
+openchargeback ingest /path/to/azure_focus_2026-05.csv --source azure --period 2026-05
 ```
 
 ---
@@ -269,20 +441,25 @@ openchargeback ingest /path/to/azure_focus_2026-05.csv --period 2026-05
 |---------|--------------|------------|
 | Charges land in OCB's review queue, unattributed | Tags missing on the resources, or tag inheritance not enabled | Enable Cost Management **Tag inheritance**; add an Azure Policy to require/inherit `pi_email` and `fund_org` |
 | `fund_org` is the college default when it should be the research group's | Research group never set their own override tag | Set the tag on their resource group/resource — resource tags win over inherited by default |
-| Research group's tag is being ignored, college default wins | Precedence flipped to inherited-wins | In Tag inheritance settings, switch back to the default ("Use the subscription or resource group tag" is the *override* — leave it off) |
-| Tag changes don't show up in the export | Inheritance takes 8–24 hours and applies to the current month | Wait a day, re-run the export for the affected month |
-| Export only has part of the month's rows | File partitioning split the data | Ingest **every** `part_*.csv` listed in `_manifest.json`, not just the first |
-| No FOCUS dataset option when creating the export | Pay-as-you-go (MOSP) account, or you're at management-group scope | FOCUS needs EA/MCA/MPA; create the export at subscription, RG, or billing-account scope instead |
+| Research group's tag is being ignored, college default wins | Precedence flipped to inherited-wins, or a policy stamped the college value onto the resources | Switch Tag inheritance back to the default ("Use the subscription or resource group tag" / "Use the inherited tag" is the *override* — leave it off).  Remove inherit-to-resource policies for chargeback keys; see [Mechanism 2](#mechanism-2-azure-policy-require-andor-auto-apply-tags) |
+| Tag changes don't show up in the export | Inheritance takes 8–24 hours, and only ever touches the current month | For the current month, wait a day for the next run.  A **past** month won't pick up a tag change at all: re-running its export returns the tags it already had.  Fix a past month in OCB's review queue instead |
+| A tag change on an RG never reaches some resources' rows | Those resources carry their own copy of the key (often stamped by an inherit-to-resource policy), and resource tags win | Remove the resource-level copies, or run the policy's remediation task after every RG change |
+| Export only has part of the month's rows | File partitioning split the data | Ingest **every** file in `manifest.json`'s `blobs[]`, not just the first |
+| A month's totals look too high, or a fixed charge persists | Several runs of a daily export were ingested, or two overlapping export scopes were imported under different `--source` names | Ingest only the newest run per month, and only one export per scope; see [Overwrite](#overwrite-and-why-it-matters) |
+| The same tag appears twice in `Tags` with different case | Inheritance matches keys case-sensitively | Standardize the spelling.  OCB resolves agreeing variants and flags disagreeing ones |
+| No FOCUS dataset option when creating the export | MOSP pay-as-you-go subscription, an offer Cost Management doesn't support (Sponsorship, Students, classic CSP), or management-group scope | FOCUS needs EA/MCA/MPA; create the export at subscription, RG, or billing-account scope.  See the [account types table](#overview) |
 | "Unauthorized" creating the export to a firewalled storage account | Missing role-assignment permissions on the storage account | Use **Owner** on the storage account, or a custom role with `Microsoft.Authorization/roleAssignments/write` + `permissions/read`, during creation |
+| Runs start failing with `AccessToStorageAccountDenied` | The export has no managed identity and runs with its creator's permissions, and that person left or their PIM role isn't active | Recreate the export with a system-assigned identity (the creator needs `roleAssignments/write`).  Source: FinOps toolkit dev-branch docs, not yet on Learn |
+| Charges visible to admins but not to account owners (EA) | The EA "AO view charges" (or "DA view charges") setting is off | Enable it on the billing account: "The billing account AO view charges setting must be enabled for account owners and Azure RBAC users to see costs" |
 | `Tags` column empty for some rows | Purchases / resources that don't emit usage at subscription scope don't get inherited tags | Tag those resources directly, or resolve in OCB's review queue |
 
 ### Testing
 
 Before relying on the monthly job:
 
-1. Use **Export selected dates** in the portal to generate a single past month on demand (no waiting for the schedule).
+1. Use **Export selected dates** in the portal to generate a single past month on demand (no waiting for the schedule).  Months from before you enabled tag inheritance won't carry inherited tags; test with a month after it.
 2. Download the CSV(s) and confirm the `Tags` column is populated JSON with your `pi_email` and `fund_org`.
-3. Test the OCB side: `openchargeback ingest azure_focus_2026-05.csv --period 2026-05 --dry-run`.
+3. Test the OCB side: `openchargeback ingest azure_focus_2026-05.csv --source azure --period 2026-05 --dry-run`.
 4. Check the dry-run summary for flagged/unattributed charges and fix tagging at the source.
 
 ---
@@ -305,7 +482,7 @@ After pasting this entire document, add:
 ```
 I need to automate delivery of an Azure Cost Management FOCUS export to
 OpenChargeback. Azure already writes a monthly FOCUS CSV (one or more
-partitioned files plus a _manifest.json) to an Azure Storage blob container.
+partitioned files plus a manifest.json) to an Azure Storage blob container.
 I do NOT need to convert or reformat the data — Azure emits FOCUS natively.
 
 **Environment:**
@@ -317,20 +494,20 @@ I do NOT need to convert or reformat the data — Azure emits FOCUS natively.
 
 **What I want:**
 - A scheduled job that, once a month after the export completes:
-  1. Finds the newest dated run folder in the container
-  2. Reads _manifest.json and downloads ALL partition CSVs for that run
-  3. Hands the file(s) to: openchargeback ingest <path> --period YYYY-MM
+  1. Finds the newest manifest.json for the month (never several runs)
+  2. Downloads exactly the files listed in its blobs[] array
+  3. Hands each file to: openchargeback ingest <file> --source azure --period YYYY-MM
 - Skip if the month was already ingested (idempotent)
 - Log what it did; don't fail silently
 
 **Constraints:**
-- Don't hardcode partition filenames — always read them from _manifest.json
+- Don't hardcode partition filenames or folder depth — always read them from manifest.json
 - Don't reformat the FOCUS columns — OCB reads them as-is
 - Keep secrets out of the script (env vars / managed identity)
 
 Before writing code, ask me clarifying questions about:
 1. My auth method and whether the storage account is behind a firewall
-2. Whether I want a pull (cron + azcopy) or push (Logic App / Function) model
+2. Whether I want a pull (cron + az CLI) or push (Logic App / Function) model
 3. CSV vs Gzip compression on my export
 4. Where ingested files should be archived
 5. Anything else you need
@@ -340,16 +517,16 @@ Before writing code, ask me clarifying questions about:
 
 | Topic | What to decide |
 |-------|----------------|
-| Pull vs push | Cron+azcopy on the OCB host, or an Azure-side Logic App/Function |
+| Pull vs push | Cron + az CLI on the OCB host, or an Azure-side Logic App/Function |
 | Authentication | SAS token, managed identity, or service principal |
-| Partition handling | Confirm it reads `_manifest.json` rather than guessing filenames |
+| Partition handling | Confirm it reads `manifest.json`'s `blobs[]` rather than guessing filenames, and takes only the newest run |
 | Idempotency | How to detect a month already ingested |
 | Archival | Where to move/keep files after ingest |
 
 ### Tips for Working with the AI
 
 1. **Be specific about auth** — SAS vs managed identity changes the whole script.
-2. **Insist on manifest-driven file discovery** — partitioning is always on; hardcoded names will eventually break.
+2. **Insist on manifest-driven file discovery** — Microsoft says partition naming "may change"; hardcoded names will eventually break.
 3. **Ask it to explain trade-offs** — "Why pull over push for my setup?"
 4. **Request idempotency** — "What happens if this runs twice for the same month?"
 5. **Review before running** — have it explain any line you don't understand.
@@ -362,5 +539,8 @@ Before writing code, ask me clarifying questions about:
 - **FOCUS column reference (OCB side)**: [FOCUS File Format](../../user-guide/focus-format.md)
 - **Azure export details**: [Microsoft — Create and manage Cost Management exports](https://learn.microsoft.com/azure/cost-management-billing/costs/tutorial-improved-exports)
 - **Azure tag inheritance details**: [Microsoft — Group and allocate costs using tag inheritance](https://learn.microsoft.com/azure/cost-management-billing/costs/enable-tag-inheritance)
+- **What a mid-month tag change does in your tenant**: [Tag-behavior test](tag-behavior-test.md)
+- **FOCUS export schema**: [Microsoft — Cost and usage details (FOCUS)](https://learn.microsoft.com/azure/cost-management-billing/dataset-schema/cost-usage-details-focus)
+- **FinOps toolkit** (ingestion patterns, column fixes): [microsoft.github.io/finops-toolkit](https://microsoft.github.io/finops-toolkit)
 
 For anything else, contact your Research Computing billing administrator.

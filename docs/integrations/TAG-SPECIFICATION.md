@@ -144,37 +144,58 @@ These dates enable warnings in billing statements for expiring projects.
 ### Azure
 
 Apply tags at the Resource Group level, **and turn on tag inheritance in Cost
-Management.**  Resources don't inherit resource-group tags by themselves.
-Without inheritance, an RG tag never reaches the cost export, and every row
-arrives untagged and lands in the review queue.
+Management.**  "Tags must be applied directly to resources and aren't
+implicitly inherited from the parent resource group," unless an Azure Policy
+copies them onto resources.  Without inheritance, an RG tag never reaches the
+cost export, and every row arrives untagged and lands in the review queue.
 
 Turn it on at the EA enrollment, MCA billing profile, or subscription scope:
-Cost Management → Settings → *Tag inheritance*.  Three behaviors matter for
+Cost Management → Settings → *Tag inheritance*.  These behaviors matter for
 chargeback:
 
-- **A mid-month change probably rewrites the whole month.**  Microsoft says
-  "any update to the setting or the tags being inherited takes effect for the
-  current month," in 8–24 hours.  Its one worked example is turning
-  inheritance on: records are "updated from October 1 using the tags that
-  existed on October 20."  The docs don't say outright that a *changed* value
-  is re-applied back to the 1st, but that's the natural reading, and we
-  haven't tested it.  Plain resource tags behave differently: they're
+- **A mid-month change probably rewrites the whole month.  Not documented,
+  test it.**  Microsoft says "any update to the setting or the tags being
+  inherited takes effect for the current month," in 8–24 hours, and the
+  setting applies tags "to current month's usage data of child resources."
+  Its one worked example is turning inheritance on: records are "updated from
+  October 1 using the tags that existed on October 20."  The docs don't say
+  outright that a *changed* value is re-applied back to the 1st.  That's the
+  natural reading, and we haven't tested it.  Plain resource tags are
   "only included in usage data while the tag is applied to the resource," so
-  earlier usage keeps the old value.  Either way, make funding switches on
-  the 1st, and both readings agree.  To settle it for your tenant, change a
-  test RG's tag mid-month and check the pre-change daily rows in the next
-  day's export.
-- **Resource tags win by default.**  A stale `fund_org` left on one resource
-  overrides the RG's value for that resource's rows.  Either turn on "use the
-  subscription/resource group tag" (`preferContainerTags`), or don't put
-  chargeback tags on resources at all.
+  earlier usage should keep the old value, though Microsoft doesn't state
+  that for a changed value either.  Either way, make funding switches on the
+  1st.  [The tag-behavior test](azure/tag-behavior-test.md) settles both
+  questions for your tenant in about a week, for about $1.20.
+- **Days 1–5 are a gray zone.  Not documented, test it.**  The prior month
+  stays open for a few days ("charges can change until the fifth day after
+  your current billing period ends"), and a daily export refreshes it during
+  that window.  Which tag value a late-arriving prior-month record gets after
+  a change on the 1st isn't documented.  If the switch has to be exact, change
+  tags on the 6th and accept a few days on the old funding, or check those
+  rows by hand.
+- **Resource tags win by default, and that's usually what you want.**  A
+  stale `fund_org` left on one resource overrides the RG's value for that
+  resource's rows.  The fix is to keep chargeback tags off resources and put
+  them only on RGs.  The precedence switch (`preferContainerTags`, labeled
+  "Use the subscription or resource group tag" on EA and "Use the inherited
+  tag" on MCA) is not a general fix: it makes the **highest** scope win.  On
+  EA that's the subscription over the RG, and on MCA the billing profile and
+  invoice section over both.  So a college default on the subscription would
+  override every research group's RG.  Turn it on only when chargeback keys
+  live on RGs and nowhere above them.
+- **Tag keys are case-insensitive in Azure, but inheritance matches them
+  case-sensitively** ([finops-toolkit #1430](https://github.com/microsoft/finops-toolkit/issues/1430)).
+  One row can carry both `Fund_Org` and `fund_org`.  OCB treats case
+  variants that agree as one tag, and leaves variants that disagree unset so
+  review flags the row.  Pick one spelling and stick to it.
 - **Only stable keys belong in tags.**  A value rewritten nightly (a
   remaining balance, a burn rate, an as-of date) would rewrite every row of
   the month, every night.  Keep those in the system that computes them.  The
   tag carries the key (`fund_org`, an encumbrance ID), never the facts about
   it.
 
-See [Group and allocate costs using tag inheritance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/enable-tag-inheritance).
+See [Group and allocate costs using tag inheritance](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/enable-tag-inheritance)
+and the [Azure export guide](azure/README.md).
 
 ```bash
 az group create \
@@ -184,20 +205,26 @@ az group create \
     pi_email=smith@example.edu \
     fund_org=BIOLOGY-GRANTS-2025 \
     project_id=genomics-seq \
-    end_date=2025-06-30
+    end_date=2027-06-30
 ```
 
-Or via Azure Policy for enforcement:
+To require the tags, assign the built-in policy **"Require a tag on resource
+groups"** (deny effect) once per key.  A custom policy that targets resource
+groups needs `"mode": "All"`:
+
 ```json
 {
-  "if": {
-    "allOf": [
-      { "field": "type", "equals": "Microsoft.Resources/subscriptions/resourceGroups" },
-      { "field": "tags['pi_email']", "exists": "false" }
-    ]
-  },
-  "then": {
-    "effect": "deny"
+  "mode": "All",
+  "policyRule": {
+    "if": {
+      "allOf": [
+        { "field": "type", "equals": "Microsoft.Resources/subscriptions/resourceGroups" },
+        { "field": "tags['pi_email']", "exists": "false" }
+      ]
+    },
+    "then": {
+      "effect": "deny"
+    }
   }
 }
 ```
