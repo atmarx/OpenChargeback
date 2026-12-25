@@ -2,7 +2,7 @@
 
 This guide shows the billing manager how to get AWS cost data into OpenChargeback (OCB).  AWS emits FOCUS natively, so there's no converter to write: you turn on a Data Export, make sure your resources carry the right tags, and arrange for the file to land where OCB can read it.
 
-> **One thing to check before go-live.**  AWS documents the FOCUS `Tags` column only as `map<string, string>`.  It does not document how that map is written into a CSV cell, or whether your tag keys arrive bare (`pi_email`) or prefixed (`user:pi_email`).  OCB reads the cell as a JSON object with bare keys, and a cell it can't read yields **no tags, silently**: every row lands in the review queue.  Run the **[tag-behavior test](tag-behavior-test.md)**, or [inspect one raw Tags cell](#check-one-raw-tags-cell), before you trust a month.
+> **One thing to check before go-live.**  AWS documents the FOCUS `Tags` column only as `map<string, string>`.  It does not document how that map is written into a CSV cell, or whether your tag keys arrive bare (`pi_email`) or prefixed (`user:pi_email`).  OCB reads the cell as a JSON object with bare keys, and it **refuses** a row whose cell it can't read or whose `pi_email` it can't find.  Those rows are import errors, not review-queue items, and their cost isn't billed.  Run the **[tag-behavior test](tag-behavior-test.md)**, or [inspect one raw Tags cell](#check-one-raw-tags-cell), before you trust a month.
 
 ### Must-Read Sections
 
@@ -194,8 +194,8 @@ tag_mapping:
 
 > **Before go-live: confirm what the `Tags` cell actually looks like.**  Two things are undocumented, and both decide whether this mapping works at all:
 >
-> 1. **Serialization.**  AWS documents only `map<string, string>`, not how a map is written into a CSV cell.  OCB parses the cell with `json.loads`.  If the cell isn't a JSON object, OCB reads **no tags from that row, without an error**, and every row lands unattributed in the review queue.
-> 2. **Key prefix.**  No current FOCUS page says whether user tag keys arrive bare (`pi_email`) or prefixed (`user:pi_email`, as the legacy cost allocation report did).  The GA conformance pages list no `Tags` gap, which suggests bare keys, but nothing states it.  If they're prefixed, put the prefixed key on the right-hand side above.
+> 1. **Serialization.**  AWS documents only `map<string, string>`, not how a map is written into a CSV cell.  OCB parses the cell with `json.loads`.  If the cell isn't a JSON object, OCB **refuses the row** with an import error that says so.  If AWS writes every cell that way, nothing imports.
+> 2. **Key prefix.**  No current FOCUS page says whether user tag keys arrive bare (`pi_email`) or prefixed (`user:pi_email`, as the legacy cost allocation report did).  The GA conformance pages list no `Tags` gap, which suggests bare keys, but nothing states it.  If they're prefixed, put the prefixed key on the right-hand side above.  Until you do, OCB refuses the rows, and the error names the prefixed `pi_email` key it found.
 >
 > Run the **[tag-behavior test](tag-behavior-test.md)**: its report prints a sample of any cell that isn't JSON and names any prefixed keys.  Or [check one raw Tags cell](#check-one-raw-tags-cell) from your first real export.
 
@@ -390,7 +390,7 @@ If your intake is a mailbox: a Lambda on the same manifest event emails the join
 
 | Symptom | Likely cause | Resolution |
 |---------|--------------|------------|
-| **Every** row imports with no PI and no fund | The `Tags` cell isn't JSON, or the keys are prefixed | [Check one raw Tags cell](#check-one-raw-tags-cell); fix `tag_mapping` or convert the column in delivery |
+| **Every** row is refused: `Tags is not valid JSON`, `Tags is JSON but not an object`, or `Missing pi_email tag (found 'user:pi_email' …)` | The `Tags` cell isn't a JSON object, or the keys are prefixed | [Check one raw Tags cell](#check-one-raw-tags-cell); fix `tag_mapping` or convert the column in delivery |
 | Charges import but `Tags` is empty for some rows | Keys not activated, or activated after the usage | Activate in the management account; run a [backfill](#backfill-activation-can-reach-back-12-months) and re-import |
 | Tag is on the resource but not in the export | Up to 24h for the key to appear, plus up to 24h after activation | Wait; check activation status with `aws ce list-cost-allocation-tags` |
 | Activation fails with `AccessDeniedException` | Running in a member account | Activate from the management account |

@@ -6,7 +6,7 @@ A few days, about a dollar, and three answers AWS's docs don't give you.
 
 OCB attributes every AWS charge from the FOCUS `Tags` column.  Three things about that column aren't documented for FOCUS exports, and each one decides whether attribution works:
 
-1. **How the cell is written.**  AWS documents `Tags` as `map<string, string>`, not how a map goes into a CSV cell.  OCB parses the cell as JSON.  If it isn't JSON, OCB reads no tags from the row, without an error.
+1. **How the cell is written.**  AWS documents `Tags` as `map<string, string>`, not how a map goes into a CSV cell.  OCB parses the cell as JSON.  If it isn't a JSON object, OCB refuses the row with an import error.
 2. **What the keys look like.**  Bare (`pi_email`) or prefixed (`user:pi_email`)?  `tag_mapping` has to name the key exactly.
 3. **What a mid-month value change does.**  AWS says the legacy cost allocation report splits a changed resource into before and after lines.  Nobody says what the FOCUS export does.  If history gets rewritten, changing `fund_org` on the 15th moves the 1st–14th too.
 
@@ -80,7 +80,7 @@ Each snapshot starts with a line like:
 This is the part that matters most for OCB, and it doesn't need the flip at all.
 
 - **`0 not JSON`, and no "Prefixed key" lines:** the cell is a JSON object with bare keys.  OCB's default `tag_mapping` works as-is.
-- **`N not JSON`, with a sample:** AWS writes the map in some other form.  The report prints one raw cell.  If it says **EVERY non-empty Tags cell failed to parse**, OCB would read no tags from this export at all.  Don't go live until your delivery step converts the column to a JSON object.
+- **`N not JSON`, with a sample:** AWS writes the map in some other form.  The report prints one raw cell.  If it says **EVERY non-empty Tags cell failed to parse**, OCB would refuse every one of those rows.  Don't go live until your delivery step converts the column to a JSON object.
 - **`Prefixed key 'user:ocb_test_direct' on N row(s)`** (or any other prefix): keys arrive prefixed.  Put the prefixed form in `tag_mapping`, e.g. `fund_org: "user:fund_org"`.
 - **`N empty`** on early days is normal: rows from before activation reached the export carry no tag.
 

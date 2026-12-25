@@ -161,7 +161,7 @@ come from environment variables, and `setup` saves them for the later steps:
 
 - **It opens with a diagnostics line**, `Tags cells: N matched rows, X empty,
   Y not JSON`.  On Azure, "not JSON" should be zero.  If it isn't,
-  OpenChargeback can't read tags from those rows either, and the reader
+  OpenChargeback would refuse those rows at import, and the reader
   prints a sample.  A `Prefixed key` line means the key arrived with a prefix
   that OCB's `tag_mapping` would have to match exactly.
 - **Then a table.**  Each row is one day of one resource, with columns

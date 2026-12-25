@@ -68,6 +68,8 @@ openchargeback ingest ./aws_2025-01.csv --source aws --period 2025-01
 |-------|-------|----------|
 | "Period is finalized" | Importing to locked period | Import to the correct (open) period. Finalization cannot be undone — post corrections to the next period as adjustments. |
 | "Missing pi_email tag" | Tag not in CSV | Fix source data or add tag mapping |
+| "Missing pi_email tag (found 'user:pi_email' …)" | The export prefixes its tag keys | Set `tag_mapping` to the keys exactly as they appear, prefix included |
+| "Tags is not valid JSON" or "Tags is JSON but not an object" | The export writes the `Tags` column in another form | Convert the column to a JSON object like `{"pi_email": "…"}` before importing |
 | Many flagged charges | Strict review patterns | Review patterns in Settings |
 
 ---

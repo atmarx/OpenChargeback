@@ -78,13 +78,34 @@ def extract_period_from_date(date_str: str) -> str:
     return ""
 
 
-def _is_json(text: str) -> bool:
-    """True when ``text`` parses as JSON."""
+def _tags_cell_problem(text: str) -> str | None:
+    """Why a Tags cell can't be read as tags, or None when it can.
+
+    JSON of the wrong shape (a list of key/value pairs, a doubly encoded
+    string) gets its own message.  Reported as a missing tag, it sends someone
+    to fix tagging that was never broken.
+    """
     try:
-        json.loads(text)
+        value = json.loads(text)
     except json.JSONDecodeError:
-        return False
-    return True
+        return "Tags is not valid JSON"
+    if value is not None and not isinstance(value, dict):
+        return 'Tags is JSON but not an object like {"key": "value"}'
+    return None
+
+
+def _missing_pi_email(tags: dict[str, Any], tag_key: str) -> str:
+    """The missing-pi_email error, naming a prefixed key if that's the cause.
+
+    Some exports prefix user tags (``user:pi_email``).  The tag is there and
+    ``tag_mapping`` just doesn't name it, so say which key to put in it.
+    """
+    message = "Missing pi_email tag"
+    suffix = f":{tag_key}".lower()
+    for key in tags.get("raw", {}):
+        if str(key).lower().endswith(suffix):
+            return f"{message} (found {key!r}: set tag_mapping.pi_email to that key)"
+    return message
 
 
 def parse_tags(tags_value: str | dict[str, Any] | None, tag_mapping: dict[str, str]) -> dict[str, Any]:
@@ -477,8 +498,9 @@ class FocusIngester(BaseIngester):
             tags_raw = row.get("tags")
             if pd.isna(tags_raw):
                 tags_raw = None
-            if isinstance(tags_raw, str) and not _is_json(tags_raw):
-                result.reject_row(f"Line {line_num}: Tags is not valid JSON", _readable_cost(row))
+            tags_problem = _tags_cell_problem(tags_raw) if isinstance(tags_raw, str) else None
+            if tags_problem:
+                result.reject_row(f"Line {line_num}: {tags_problem}", _readable_cost(row))
                 continue
             tags = parse_tags(tags_raw, tag_mapping)
             normalize_tag_values(tags, fund_org_patterns)
@@ -486,7 +508,8 @@ class FocusIngester(BaseIngester):
             # Extract PI email (required)
             pi_email = tags.get("pi_email", "")
             if not pi_email:
-                result.reject_row(f"Line {line_num}: Missing pi_email tag", _readable_cost(row))
+                problem = _missing_pi_email(tags, tag_mapping["pi_email"])
+                result.reject_row(f"Line {line_num}: {problem}", _readable_cost(row))
                 continue
 
             # Parse cost fields.  An unparseable cost (e.g. an Excel-exported

@@ -20,8 +20,8 @@ between snapshots.  That comparison is the strongest evidence.
 It also reports on the raw Tags cells, which is what OCB's parser sees: how
 many cells failed to parse as JSON (with one sample), and any key that carries
 a test key with a prefix (e.g. ``user:ocb_test_direct``).  OCB reads a Tags
-cell with json.loads and matches bare keys, so either finding means OCB would
-read no tags from that export until tag_mapping or delivery is adjusted.
+cell with json.loads and matches the keys in tag_mapping, so either finding
+means OCB would refuse those rows until tag_mapping or delivery is adjusted.
 
     python3 focus_tag_report.py --rg rg-ocb-tagtest --flip 2027-01-09T15:00:00Z \\
         snapshots/pre-flip snapshots/day-3
@@ -186,10 +186,10 @@ def _print_diagnostics(folder: Path, diag: Diagnostics) -> None:
     print(f"   Tags cells: {diag.rows} matched rows, {diag.empty_cells} empty, "
           f"{diag.unparsed_cells} not JSON")
     if diag.unparsed_cells:
-        print(f"   A cell that isn't JSON (OCB reads no tags from it): {diag.unparsed_sample!r}")
+        print(f"   A cell that isn't JSON (OCB would refuse the row): {diag.unparsed_sample!r}")
         if diag.unparsed_cells == diag.rows - diag.empty_cells:
-            print("   EVERY non-empty Tags cell failed to parse.  OCB would read no tags from "
-                  f"{folder}.  Do not go live until delivery converts this column to JSON.")
+            print("   EVERY non-empty Tags cell failed to parse.  OCB would refuse every one "
+                  f"of those rows in {folder}.  Do not go live until delivery converts this column to JSON.")
     for key, n in sorted(diag.prefixed_keys.items()):
         print(f"   Prefixed key {key!r} on {n} row(s).  OCB matches bare keys: set tag_mapping "
               "to the key exactly as it appears here.")

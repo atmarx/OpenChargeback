@@ -341,3 +341,37 @@ class TestSweepFindings:
         csv = "BillingPeriodStart,BilledCost,Tags\n2025-01-01,10.00,{not json\n"
         result = ingest_csv(tmp_path, config, db, csv)
         assert result.errors == ["Line 2: Tags is not valid JSON"]
+
+    @pytest.mark.parametrize(
+        "cell",
+        [
+            '[{"key": "pi_email", "value": "a@x.edu"}]',  # a list of pairs
+            '"{\\"pi_email\\": \\"a@x.edu\\"}"',  # encoded twice
+        ],
+    )
+    def test_json_of_the_wrong_shape_is_not_a_missing_tag(self, tmp_path, config, db, cell):
+        quoted = cell.replace('"', '""')
+        csv = f'BillingPeriodStart,BilledCost,Tags\n2025-01-01,10.00,"{quoted}"\n'
+        result = ingest_csv(tmp_path, config, db, csv)
+        assert len(result.errors) == 1
+        assert "Tags is JSON but not an object" in result.errors[0]
+        assert (result.rejected_rows, result.rejected_cost) == (1, 10.00)
+
+    def test_a_prefixed_pi_email_key_is_named(self, tmp_path, config, db):
+        """The tag is there; the mapping just doesn't name it."""
+        csv = (
+            "BillingPeriodStart,BilledCost,Tags\n"
+            '2025-01-01,10.00,"{""user:pi_email"": ""a@x.edu""}"\n'
+        )
+        result = ingest_csv(tmp_path, config, db, csv)
+        assert result.errors == [
+            "Line 2: Missing pi_email tag (found 'user:pi_email': "
+            "set tag_mapping.pi_email to that key)"
+        ]
+        assert (result.rejected_rows, result.rejected_cost) == (1, 10.00)
+
+        # Following the advice works.
+        config.tag_mapping.pi_email = "user:pi_email"
+        result = ingest_csv(tmp_path, config, db, csv, name="again.csv")
+        assert result.errors == []
+        assert result.total_rows == 1
