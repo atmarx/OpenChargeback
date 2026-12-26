@@ -139,6 +139,35 @@ A common institutional setup:
 
 > **There is no single "right" enforcement level.** Start soft (`audit` + inheritance) so nothing breaks, watch the OCB review queue for unattributed charges, then tighten to `deny` on the tags you can't live without. OCB itself uses **soft enforcement** — charges with missing tags are flagged for review, not dropped — so you have a safety net either way.
 
+### Find out who's ready: the tag audit
+
+[`tools/azure/tag_audit.py`](../../../tools/azure/tag_audit.py) takes a list of the subscriptions that *should* be tagged and reports which ones are.  It's one Python file with nothing to install beyond the Azure CLI, so it runs the same in Cloud Shell, on Windows and on Linux.  It only reads.
+
+```bash
+az login
+cat > subscriptions.txt <<'EOF'
+# subscription ID or exact name, optional label
+00000000-0000-0000-0000-000000000000, College of Science
+research-prod, Research Computing
+EOF
+python3 tag_audit.py subscriptions.txt --out reports
+```
+
+| It checks | Result when it's wrong |
+|-----------|------------------------|
+| Every resource group has `pi_email`, `project_id` and `fund_org`, on itself or from the subscription | FAIL.  WARNING if the group is empty, or every resource has its own copy |
+| Values are usable: `pi_email` is an address, and `fund_org` matches `--fund-org-pattern` if you give one | FAIL |
+| A resource carries its own copy that differs from its group's | WARNING: the resource wins |
+| A tag is spelled with different capitals | WARNING, or FAIL when the spellings disagree |
+| Tag inheritance is on for the subscription | COULD NOT CHECK when it isn't set there, because it may be set on the billing account |
+| An active FOCUS export exists on the subscription | WARNING, because a billing-account export may cover it |
+
+You get an HTML report to read or send, and a CSV with one row per problem to work through.  Subscriptions the login can see that aren't on your list are named at the end.  Set `--required` if your tag keys differ from OCB's defaults.
+
+It needs **Reader** and **Cost Management Reader** on each subscription.  Anything it couldn't read is reported as **COULD NOT CHECK**, never as a pass.  The exit code is 0 when everything passed, 1 when something failed, and 2 when nothing failed but something couldn't be checked, so a nightly job can act on it.
+
+The audit reads tags as they are now.  It can't tell you whether usage from before a tag was added will carry it.
+
 ### Quick win: tag a resource group directly
 
 If you're not ready for Policy yet, you can set the fall-through defaults by hand on a resource group, and tag inheritance will carry them down:
