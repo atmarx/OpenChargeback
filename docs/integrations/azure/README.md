@@ -218,6 +218,30 @@ Once tags are flowing, set up the export. This is the file OpenChargeback reads.
 - **Days 1–5 are special.**  A daily export runs twice a day for the first five days of the month: the extra run refreshes the *prior* month to match the invoice, and it isn't shown in run history.  A daily export created on days 1–5 won't produce the prior month.
 - The portal can backfill 13 months, one at a time.  The Execute API can reach back up to 7 years.
 
+### Pull past months for one subscription
+
+To see real data before any of this is automated, [`tools/azure/pull_focus.py`](../../../tools/azure/pull_focus.py) fetches the last few months for one subscription:
+
+```bash
+az login
+python3 pull_focus.py --subscription research-prod --months 3
+openchargeback ingest focus-data/azure-research-prod-2026-11.csv \
+  --source azure-research --period 2026-11 --dry-run
+```
+
+It creates a small private storage account and a temporary export, runs the export once per month, downloads the files, checks their row counts against Azure's manifest, and joins each month into one CSV.  It asks before creating anything, deletes the export when it finishes, and prints how much of each month's cost has no `pi_email`.  The storage account stays until you delete it.
+
+**Contributor on the subscription should be enough.**  With Owner, the export gets its own identity to write with.  Without it, the script creates the export with no identity, which the API allows but Microsoft doesn't describe further.
+
+**A billing admin may have to turn on one setting first.**  Being Owner of a subscription doesn't by itself let you see its costs:
+
+| Agreement | Setting | Who can turn it on |
+|-----------|---------|--------------------|
+| EA | **Account owners can view charges**, under Cost Management + Billing → your billing account → Policies | Enterprise Administrator |
+| MCA | **Azure charges**, under the billing profile's Policies | Billing profile owner |
+
+If Cost analysis already shows you the subscription's costs in the portal, that setting is on.  To export every subscription at once, ask for a billing role instead.  On an EA, **Enterprise Administrator (read only)** can see all the costs and "can manage budgets and exports."
+
 ### Where the file lands
 
 Azure writes to a predictable path inside your container:
