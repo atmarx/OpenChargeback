@@ -383,13 +383,15 @@ The export lands in an Azure Storage blob container. Getting it to OpenChargebac
 
 ### Option A — Pull on a schedule (cron + az CLI)
 
-Run a small monthly cron job on the host where OCB lives.  It finds the newest manifest for the month, downloads exactly the files it lists, and ingests them.  A recursive `*.csv` copy is the wrong tool here.  It pulls every month and every run (duplicates, if overwrite is off), and it misses `.csv.gz` files.
+Run a small monthly cron job on the host where OCB lives.  It finds the newest manifest for the month, downloads exactly the files it lists, joins them into one CSV, and ingests that.  A recursive `*.csv` copy is the wrong tool here.  It pulls every month and every run (duplicates, if overwrite is off), and it misses `.csv.gz` files.
 
 ```bash
 # Conceptual example — monthly pull for May 2026, run after the 5th of June
 ACCOUNT=[YOUR_STORAGE_ACCOUNT]; CONTAINER=[CONTAINER]
 PREFIX="[DIR]/[EXPORT_NAME]/20260501-20260531/"
-INBOX=/var/openchargeback/inbox/azure/2026-05; mkdir -p "$INBOX"
+SOURCE=azure-research        # one source name per subscription
+INBOX=/var/openchargeback/inbox/$SOURCE/2026-05; mkdir -p "$INBOX"
+PARTS=$(mktemp -d)           # fresh every run, so no older run's files get joined in
 
 # Newest run's manifest (ends_with also matches the legacy _manifest.json)
 MANIFEST=$(az storage blob list --auth-mode login --account-name "$ACCOUNT" -c "$CONTAINER" \
@@ -401,16 +403,19 @@ az storage blob download --auth-mode login --account-name "$ACCOUNT" -c "$CONTAI
 # Exactly the data files that run produced
 jq -r '.blobs[].blobName' "$INBOX/manifest.json" | while read -r BLOB; do
   az storage blob download --auth-mode login --account-name "$ACCOUNT" -c "$CONTAINER" \
-    -n "$BLOB" -f "$INBOX/$(basename "$BLOB")"
+    -n "$BLOB" -f "$PARTS/$(basename "$BLOB")"
 done
-gunzip -f "$INBOX"/*.gz 2>/dev/null || true   # if you chose Gzip
+gunzip -f "$PARTS"/*.gz 2>/dev/null || true   # if you chose Gzip
 
-for F in "$INBOX"/*.csv; do
-  openchargeback ingest "$F" --source azure --period 2026-05 --dry-run
-done
+# One CSV, one header
+awk 'FNR == 1 && NR != 1 { next } { print }' "$PARTS"/*.csv > "$INBOX/$SOURCE-2026-05.csv"
+
+openchargeback ingest "$INBOX/$SOURCE-2026-05.csv" --source "$SOURCE" --period 2026-05 --dry-run
 ```
 
-`ingest` takes one file at a time, so loop over the partitions.  Drop `--dry-run` once the summary looks right.  Authenticate with `--auth-mode login` as a user, managed identity, or service principal that holds **Storage Blob Data Reader** on the account, or use a **SAS token** scoped to the container.  Simple, transparent, easy to debug.
+**Join a split export before you ingest it; don't loop over the partitions.**  OCB keeps rows that share an identity (resource, charge day, category, SKU) apart only within one file.  Ingested one by one, a look-alike row in the second file overwrites the one from the first, and its cost disappears without an error.  Rows with no `ResourceId` are the likeliest to collide.
+
+Drop `--dry-run` once the summary looks right.  Authenticate with `--auth-mode login` as a user, managed identity, or service principal that holds **Storage Blob Data Reader** on the account, or use a **SAS token** scoped to the container.  Simple, transparent, easy to debug.
 
 ### Option B — Push from Azure (Logic App or Function on blob-created)
 
@@ -425,12 +430,12 @@ Good when you'd rather not run a cron host, or when the OCB box can't reach Azur
 
 Lowest-tech: a Logic App (or even a scheduled script) emails the monthly CSV to a billing inbox — e.g. `azure-billing@example.edu` — where your team drops it into OCB's import folder, or an OCB email-ingest rule picks it up. Fine for smaller volumes and a human-in-the-loop month-end.
 
-> **Multiple subscriptions?** If a college has one FOCUS export per subscription, your delivery step just collects all of them into the same inbox. OCB ingests them together — the `Tags` on each row keep attribution straight regardless of which subscription the charge came from.
+> **Multiple subscriptions?** If a college has one FOCUS export per subscription, **give each subscription its own source name**: `azure-research`, `azure-teaching`, and so on.  The `Tags` on each row still decide who pays.  The source name keeps the files from overwriting each other: rows with no `ResourceId` can look identical across subscriptions, and under one shared name the last file in wins.  Add each name to [`imports.known_sources`](../../getting-started/configuration.md) with a filename `pattern`, so the web import picks the source for you.  Keep the names stable, too: the same export imported again under a new name is billed twice.
 
 Whatever you choose, the OCB side is always the same:
 
 ```bash
-openchargeback ingest /path/to/azure_focus_2026-05.csv --source azure --period 2026-05
+openchargeback ingest /path/to/azure-research-2026-05.csv --source azure-research --period 2026-05
 ```
 
 ---
@@ -444,7 +449,8 @@ openchargeback ingest /path/to/azure_focus_2026-05.csv --source azure --period 2
 | Research group's tag is being ignored, college default wins | Precedence flipped to inherited-wins, or a policy stamped the college value onto the resources | Switch Tag inheritance back to the default ("Use the subscription or resource group tag" / "Use the inherited tag" is the *override* — leave it off).  Remove inherit-to-resource policies for chargeback keys; see [Mechanism 2](#mechanism-2-azure-policy-require-andor-auto-apply-tags) |
 | Tag changes don't show up in the export | Inheritance takes 8–24 hours, and only ever touches the current month | For the current month, wait a day for the next run.  A **past** month won't pick up a tag change at all: re-running its export returns the tags it already had.  Fix a past month in OCB's review queue instead |
 | A tag change on an RG never reaches some resources' rows | Those resources carry their own copy of the key (often stamped by an inherit-to-resource policy), and resource tags win | Remove the resource-level copies, or run the policy's remediation task after every RG change |
-| Export only has part of the month's rows | File partitioning split the data | Ingest **every** file in `manifest.json`'s `blobs[]`, not just the first |
+| Export only has part of the month's rows | File partitioning split the data | Join **every** file in `manifest.json`'s `blobs[]` into one CSV and ingest that, not just the first |
+| A month's totals look too low, with no import errors | Partitions, or several subscriptions under one `--source`, were ingested as separate files, and look-alike rows overwrote each other | Join the partitions of one export, and use one source name per subscription.  See [Option A](#option-a--pull-on-a-schedule-cron--az-cli) |
 | A month's totals look too high, or a fixed charge persists | Several runs of a daily export were ingested, or two overlapping export scopes were imported under different `--source` names | Ingest only the newest run per month, and only one export per scope; see [Overwrite](#overwrite-and-why-it-matters) |
 | The same tag appears twice in `Tags` with different case | Inheritance matches keys case-sensitively | Standardize the spelling.  OCB resolves agreeing variants and flags disagreeing ones |
 | No FOCUS dataset option when creating the export | MOSP pay-as-you-go subscription, an offer Cost Management doesn't support (Sponsorship, Students, classic CSP), or management-group scope | FOCUS needs EA/MCA/MPA; create the export at subscription, RG, or billing-account scope.  See the [account types table](#overview) |
@@ -459,7 +465,7 @@ Before relying on the monthly job:
 
 1. Use **Export selected dates** in the portal to generate a single past month on demand (no waiting for the schedule).  Months from before you enabled tag inheritance won't carry inherited tags; test with a month after it.
 2. Download the CSV(s) and confirm the `Tags` column is populated JSON with your `pi_email` and `fund_org`.
-3. Test the OCB side: `openchargeback ingest azure_focus_2026-05.csv --source azure --period 2026-05 --dry-run`.
+3. Test the OCB side: `openchargeback ingest azure-research-2026-05.csv --source azure-research --period 2026-05 --dry-run`.
 4. Check the dry-run summary for flagged/unattributed charges and fix tagging at the source.
 
 ---
@@ -496,7 +502,8 @@ I do NOT need to convert or reformat the data — Azure emits FOCUS natively.
 - A scheduled job that, once a month after the export completes:
   1. Finds the newest manifest.json for the month (never several runs)
   2. Downloads exactly the files listed in its blobs[] array
-  3. Hands each file to: openchargeback ingest <file> --source azure --period YYYY-MM
+  3. Joins them into ONE CSV with one header (never ingest the parts separately)
+  4. Runs: openchargeback ingest <joined file> --source <name for this subscription> --period YYYY-MM
 - Skip if the month was already ingested (idempotent)
 - Log what it did; don't fail silently
 
@@ -519,7 +526,7 @@ Before writing code, ask me clarifying questions about:
 |-------|----------------|
 | Pull vs push | Cron + az CLI on the OCB host, or an Azure-side Logic App/Function |
 | Authentication | SAS token, managed identity, or service principal |
-| Partition handling | Confirm it reads `manifest.json`'s `blobs[]` rather than guessing filenames, and takes only the newest run |
+| Partition handling | Confirm it reads `manifest.json`'s `blobs[]` rather than guessing filenames, takes only the newest run, and joins the parts into one CSV before ingest |
 | Idempotency | How to detect a month already ingested |
 | Archival | Where to move/keep files after ingest |
 
